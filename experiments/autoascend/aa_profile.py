@@ -90,6 +90,11 @@ if os.environ.get("LORE_LIGHT") == "1":
     # to starvation. Apply a held lamp/lantern on dark levels so stairs become visible.
     import lore_patches
     lore_patches.apply_use_light()
+if os.environ.get("LORE_EATFRESH") == "1":
+    # THE starvation fix: AA eats only ~18% of its kills (throttled/deprioritized eat ->
+    # corpses rot). Eat any reachable eatable corpse promptly whenever not Satiated.
+    import lore_patches
+    lore_patches.apply_eat_fresh()
 if os.environ.get("LORE_FULL") == "1":
     # full stack, perfect-knowledge where applicable: structural robustness +
     # food-aware unstick + pro-survival disengage. The combined ceiling test.

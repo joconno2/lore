@@ -1288,3 +1288,44 @@ def apply_use_light():
     Agent.search = search
     Agent._lore_uselight = True
     return ["use_light"]
+
+
+def apply_eat_fresh():
+    """THE starvation fix (measured bug): AA converts only ~18% of its kills to food --
+    130 kills, 24 eats, 12 faints in one game -- because its navigate-to-corpse eat is
+    throttled (.every(5)) and sits below exploration, so it wanders off (search-loop) and
+    the fresh corpses rot past AA's 50-turn window (rej_rot 43) before it eats them. An
+    expert eats the corpse of what it kills, promptly; you only starve by not eating.
+
+    Fix: add a HIGH-priority preempt to global_strategy -- whenever the char is not
+    Satiated AND a reachable eatable corpse exists, go eat it NOW (no throttle), before
+    resuming exploration. It self-limits: once Satiated the condition is false and normal
+    play resumes. This is the expert food loop; measured against KB wisdom (never starve),
+    not depth. No class dependency (any class was starving the same way)."""
+    from autoascend import global_logic as _gl
+    from autoascend.strategy import Strategy
+    from autoascend.glyph import Hunger
+    if getattr(_gl.GlobalLogic, "_lore_eatfresh", False):
+        return ["eat_fresh (already applied)"]
+    _orig_gs = _gl.GlobalLogic.global_strategy
+
+    def patched_gs(self):
+        agent = self.agent
+
+        def not_satiated():
+            try:
+                return int(agent.blstats.hunger_state) >= int(Hunger.NOT_HUNGRY)
+            except Exception:
+                return False
+
+        def eat_now():
+            _bump("eat_fresh_fire")
+            return agent.eat_corpses_from_ground(only_below_me=False)
+
+        # top-priority: eat any reachable eatable corpse the moment we're not Satiated
+        eat = Strategy(lambda: eat_now().strategy()).condition(not_satiated)
+        return _orig_gs(self).preempt(agent, [eat])
+
+    _gl.GlobalLogic.global_strategy = patched_gs
+    _gl.GlobalLogic._lore_eatfresh = True
+    return ["eat_fresh"]
