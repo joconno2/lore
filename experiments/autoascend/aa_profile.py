@@ -68,6 +68,13 @@ if os.environ.get("LORE_NOMELEE") == "1":
     # long enough to reach them.
     import lore_patches
     lore_patches.apply_petrifier_avoidance()
+if os.environ.get("LORE_POISONWIS") == "1":
+    # KB wisdom: complete AA's '# TODO: read intrinsics' -- eat poison-conferring
+    # corpses to GAIN poison res (strong Valk absorbs the drain), and once resistant
+    # eat poisonous corpses as safe food (cuts starvation). Targets poison-res 40% +
+    # starvation ~40% both.
+    import lore_patches
+    lore_patches.apply_poison_wisdom()
 if os.environ.get("LORE_FULL") == "1":
     # full stack, perfect-knowledge where applicable: structural robustness +
     # food-aware unstick + pro-survival disengage. The combined ceiling test.

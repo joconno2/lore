@@ -1056,3 +1056,62 @@ def apply_sokoban_fix():
     soko_solver.convert_map = patched_convert
     _bump("sokoban_fix_applied")
     return ["sokoban_fix (strip 4-col map indent)"]
+
+
+def apply_poison_wisdom(min_str=16):
+    """Complete AA's own '# TODO: read intrinsics' in _is_corpse_editable. AA refuses
+    EVERY poisonous (M1_POIS) corpse unless the char is an orc, so it (a) rarely gains
+    poison resistance and (b) wastes a huge food source -- a top cause of the Valkyrie
+    starvation deaths. KB wisdom: once poison-resistant, poisonous corpses are safe food
+    (cuts starvation); before that, a strong Valkyrie eats a poison-CONFERRING corpse to
+    GAIN the intrinsic, accepting the minor strength drain (corpse poison cannot
+    instakill). Tracks poison resistance from the givit grant message. Only the poison
+    rejection is bypassed; every other AA safety check (acid/were/petrify/age/...) stays."""
+    from autoascend.agent import Agent
+    from autoascend.character import Character
+    from autoascend.glyph import MON
+    if getattr(Agent, "_lore_poiswis", False):
+        return ["poison_wisdom (already applied)"]
+    MR_POISON = 0x20
+    _orig_update = Agent.update
+
+    def _update(self, *a, **k):
+        r = _orig_update(self, *a, **k)
+        try:
+            m = (self.message or "").lower()
+            if "feel healthy" in m or "especially healthy" in m:
+                if not getattr(self, "_lore_poisonres", False):
+                    _bump("poisonres_gained")
+                self._lore_poisonres = True
+        except Exception:
+            pass
+        return r
+    Agent.update = _update
+
+    _orig_edit = Agent._is_corpse_editable
+
+    def _edit(self, monster_id, age_turn):
+        try:
+            pm = MON.permonst(monster_id)
+            if (pm.mflags1 & MON.M1_POIS) != 0:
+                resistant = getattr(self, "_lore_poisonres", False)
+                conveys = (getattr(pm, "mconveys", 0) & MR_POISON) != 0
+                try:
+                    strong = int(self.blstats.strength) >= min_str
+                except Exception:
+                    strong = False
+                if resistant or (conveys and strong):
+                    # bypass ONLY the poison rejection (the race==ORC path); keep all
+                    # other AA safety checks by running its own routine as if orc.
+                    _r = self.character.race
+                    try:
+                        self.character.race = Character.ORC
+                        return _orig_edit(self, monster_id, age_turn)
+                    finally:
+                        self.character.race = _r
+        except Exception:
+            pass
+        return _orig_edit(self, monster_id, age_turn)
+    Agent._is_corpse_editable = _edit
+    Agent._lore_poiswis = True
+    return ["poison_wisdom (min_str=%d)" % min_str]
