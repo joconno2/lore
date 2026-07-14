@@ -250,5 +250,10 @@ rec = {"seed": seed, "score": s.get("score"), "turns": s.get("turns"),
        "angered_peaceful": any(k in low for k in ("watch", "shopkeeper", "kops", "guard", "the peaceful", " murder")),
        "traj": _TRAJ, "end_reason": end[:120], "msgs_tail": " || ".join(_MSGS[-5:])[:250],
        "t": round(time.time() - t0)}
+try:
+    import lore_patches as _lp
+    rec["counters"] = dict(_lp.COUNTERS)
+except Exception:
+    pass
 json.dump(rec, open(OUT, "w"), default=str)
 print("DONE", flush=True)

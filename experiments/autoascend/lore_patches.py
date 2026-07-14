@@ -1168,40 +1168,65 @@ def apply_antistuck(panic_limit=20):
 
 
 def apply_dive_when_stuck(search_cap=40):
-    """AA's #1 starvation cause (traced): it SEARCH-LOOPS hunting the Gnomish Mines
-    entrance (randomly on DL2-4) but FIXATES on the current level -- explore1 with
-    search_prio_limit=None searches a level exhaustively (search(5) in a loop) instead
-    of descending to check DL3/DL4. Worst case: 1499 SEARCH + 1264 count-prefixes, 6478
-    steps on DL2, starved without leaving DL2.
+    """TESTED DEAD-END (kept gated OFF for the record; do not retry this angle).
 
-    Fix (uses AA's OWN navigation, no manual descend injection): when Hungry and the
-    current DoD level is already over-searched, override the infinite-search caller's
-    search_prio_limit from None to 0. explore1 then does only high-priority searching
-    and RETURNS when spent (open_visit_search line 399-402) instead of wall-searching to
-    death -- so AA's own go_to_least_explored_level moves on to explore another level and
-    continue the Mines hunt deeper. Only fires under starvation pressure on an
-    over-searched DoD level; normal (not-hungry) exploration keeps full search."""
-    from autoascend.exploration_logic import ExplorationLogic
+    Hypothesis: AA search-loops hunting a downstair and starves; make it descend when
+    stuck. Reality (verified, counters telemetry): dive_descend fires ZERO times -- when
+    AA is search-looping it is BECAUSE the downstair is not yet found, so there is never a
+    reachable downstair to descend to. Both the bound-search (v1, livelocked) and the
+    active-descend (v2, this code) variants are no-ops on the real starvers.
+
+    The real starvation root is the FOOD ECONOMY, not navigation: a dwarven Valkyrie
+    (Val-Dwa) cannot eat dwarf corpses in the dwarf-heavy Gnomish Mines (cannibalism gate,
+    agent.py:1299-1310) and starves amid the corpses it kills. See the class A/B and
+    [[aa-search-loop-starvation]].
+
+    (Active-descend v2: hook Agent.search; when Hungry on an over-searched DoD/Mines level
+    with a reachable downstair, go_to it and move('>'), else fall through to base search.
+    Cannot livelock, but never triggers because the downstair is unfound when stuck.)"""
+    from autoascend.agent import Agent
     from autoascend.glyph import Hunger
     from autoascend.level import Level
-    if getattr(ExplorationLogic, "_lore_dive", False):
+    from autoascend.exceptions import AgentPanic
+    if getattr(Agent, "_lore_dive", False):
         return ["dive_when_stuck (already applied)"]
-    _orig = ExplorationLogic.explore1
+    _orig_search = Agent.search
+    # DoD (hunt the Mines entrance) + Mines (hunt Minetown/mines-end): both descend to
+    # progress. Sokoban ascends, so it is excluded.
+    _BRANCHES = (Level.DUNGEONS_OF_DOOM, Level.GNOMISH_MINES)
 
-    def explore1(self, search_prio_limit=0, *a, **k):
-        if search_prio_limit is None:  # the exhaustive-search caller
-            try:
-                ag = self.agent
-                lvl = ag.current_level()
-                if (lvl.dungeon_number == Level.DUNGEONS_OF_DOOM
-                        and int(ag.blstats.hunger_state) >= int(Hunger.HUNGRY)
-                        and int(lvl.search_count.sum()) > search_cap):
-                    search_prio_limit = 0  # bound it -> explore1 returns, AA moves on
-                    _bump("dive_bounded_search")
-            except Exception:
-                pass
-        return _orig(self, search_prio_limit, *a, **k)
+    def _reachable_downstair(self):
+        lvl = self.current_level()
+        stairs = lvl.get_stairs(down=True)
+        if not stairs:
+            return None
+        dis = self.bfs()
+        best = None
+        for (y, x) in stairs:
+            if dis[y, x] != -1 and (best is None or dis[y, x] < best[0]):
+                best = (dis[y, x], y, x)
+        return (best[1], best[2]) if best else None
 
-    ExplorationLogic.explore1 = explore1
-    ExplorationLogic._lore_dive = True
-    return ["dive_when_stuck (search_cap=%d)" % search_cap]
+    def search(self, max_count=1):
+        try:
+            lvl = self.current_level()
+            if (lvl.dungeon_number in _BRANCHES
+                    and int(self.blstats.hunger_state) >= int(Hunger.HUNGRY)
+                    and int(lvl.search_count.sum()) > search_cap):
+                tgt = _reachable_downstair(self)
+                if tgt is not None:
+                    y, x = tgt
+                    if (self.blstats.y, self.blstats.x) != (y, x):
+                        self.go_to(y, x)
+                    self.move('>')
+                    _bump("dive_descend")
+                    raise AgentPanic("dive descended (LORE)")  # abort stale strategy, re-plan
+        except AgentPanic:
+            raise
+        except Exception:
+            pass
+        return _orig_search(self, max_count)
+
+    Agent.search = search
+    Agent._lore_dive = True
+    return ["dive_when_stuck (active-descend, search_cap=%d)" % search_cap]
