@@ -10,8 +10,20 @@ Character: legit dwarven Valkyrie (`Val-Dwa-Fem-Law`), full fair-play stack.
 | Starvation (the eating BUG) | `apply_eat_fresh` (LORE_EATFRESH), lore_patches.py | 38% → ~0–12% starvation |
 | Excalibur (kit foundation) | `excalibur_fix.py` (standalone), needs a stack flag | 8% → 58% |
 | Combat wall (passive death) | `combat_emergency.py` (standalone), needs a stack flag | combat 9–10 → 7, first survivor-to-cap |
+| **Sokoban sequencing** | `sokoban_first.py` (standalone) — do Sokoban before the Mines | **reached-Sokoban 0% → 12%** |
+| **DL1-exit pacing** | `descent_pace.py` (standalone) — exit DL1 at XL≥5 (replaces `unstick`) | **reached-Sokoban 12% → 19%** (XL5 optimal, swept) |
 | Cyclic-panic crash | `apply_antistuck` frozen-time key | crashes 3→2, no depth/Minetown regression |
 | Poison res | `apply_poison_wisdom` | 40% → 60% |
+
+## Framing metric — "into Sokoban strong" (reached-Sokoban)
+
+**0% → 19% this session.** 0% (AA's Mines-first order → dies in the Mines before Sokoban) →
+12% (`sokoban_first`: do Sokoban before the Mines) → **19%** (`descent_pace`: enter the DoD at
+XL≥5, leveled enough to survive without over-farming DL1 into starvation). Descent-pacing swept
+and optimized (exit-immediate 0%, XL5 19%, XL6 12% — XL5 is the sweet spot). **Past 19% requires
+the hard combat-survival frontier (still ~8/16 die in the DoD) + the petrification-adjacency gap
+(3–4/16).** These compose with the concurrent combat-survival levers (`safe_eat`, `hp_discipline`,
+`no_melee_petrifiers`, `no_kick_shop`).
 
 **Combat wall = a PREEMPT-ORDERING bug (validated over ~13 diagnostics).** At low HP with a
 hostile monster adjacent, AA's `fight2`/Elbereth logic was NEVER REACHED — a higher preempt
