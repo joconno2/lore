@@ -1115,3 +1115,53 @@ def apply_poison_wisdom(min_str=16):
     Agent._is_corpse_editable = _edit
     Agent._lore_poiswis = True
     return ["poison_wisdom (min_str=%d)" % min_str]
+
+
+def apply_antistuck(panic_limit=20):
+    """AA's #1 turn-bloat / starvation cause: it panic-LOOPS on an unreachable or
+    monster-blocked nav target -- the same AgentPanic fires 500-1600 times at ONE
+    position (measured), burning thousands of turns in place until the char starves.
+    crash_recovery delegates AgentPanic back to AA, which retries the same failing
+    action. This detects a stuck panic-loop (repeated panics with the position
+    unchanged) and BREAKS OUT (a step, else a search) so AA abandons the doomed target
+    instead of retrying to death. Apply AFTER crash_recovery so it wraps it."""
+    from autoascend.agent import Agent
+    from autoascend.exceptions import AgentPanic
+    if getattr(Agent, "_lore_antistuck", False):
+        return ["antistuck (already applied)"]
+    _orig = Agent.handle_exception
+    _dirs = ["n", "s", "e", "w", "ne", "nw", "se", "sw"]
+
+    def _breakout(self):
+        c = self.__dict__.get("_lore_stuck_n", 0)
+        for d in _dirs[c % 8:] + _dirs[:c % 8]:
+            try:
+                self.move(d); return True
+            except Exception:
+                continue
+        try:
+            self.search(1); return True
+        except Exception:
+            return False
+
+    def handle(self, exc):
+        if isinstance(exc, AgentPanic):
+            try:
+                pos = (int(self.blstats.y), int(self.blstats.x))
+            except Exception:
+                pos = None
+            if pos is not None and pos == self.__dict__.get("_lore_stuck_pos"):
+                self.__dict__["_lore_stuck_n"] = self.__dict__.get("_lore_stuck_n", 0) + 1
+            else:
+                self.__dict__["_lore_stuck_pos"] = pos
+                self.__dict__["_lore_stuck_n"] = 0
+            if self.__dict__.get("_lore_stuck_n", 0) >= panic_limit:
+                self.__dict__["_lore_stuck_n"] = 0
+                _bump("antistuck_breakout")
+                if _breakout(self):
+                    return  # escaped the loop; swallow this panic
+        return _orig(self, exc)
+
+    Agent.handle_exception = handle
+    Agent._lore_antistuck = True
+    return ["antistuck (panic_limit=%d)" % panic_limit]

@@ -75,6 +75,11 @@ if os.environ.get("LORE_POISONWIS") == "1":
     # starvation ~40% both.
     import lore_patches
     lore_patches.apply_poison_wisdom()
+if os.environ.get("LORE_ANTISTUCK") == "1":
+    # the #1 turn-bloat/starvation cause: AA panic-LOOPS on an unreachable nav target
+    # (500-1600 panics at one tile). Break out of the loop instead of retrying to death.
+    import lore_patches
+    lore_patches.apply_antistuck()
 if os.environ.get("LORE_FULL") == "1":
     # full stack, perfect-knowledge where applicable: structural robustness +
     # food-aware unstick + pro-survival disengage. The combined ceiling test.
