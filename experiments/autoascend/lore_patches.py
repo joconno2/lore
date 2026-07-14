@@ -1117,14 +1117,20 @@ def apply_poison_wisdom(min_str=16):
     return ["poison_wisdom (min_str=%d)" % min_str]
 
 
-def apply_antistuck(panic_limit=20):
-    """AA's #1 turn-bloat / starvation cause: it panic-LOOPS on an unreachable or
-    monster-blocked nav target -- the same AgentPanic fires 500-1600 times at ONE
-    position (measured), burning thousands of turns in place until the char starves.
-    crash_recovery delegates AgentPanic back to AA, which retries the same failing
-    action. This detects a stuck panic-loop (repeated panics with the position
-    unchanged) and BREAKS OUT (a step, else a search) so AA abandons the doomed target
-    instead of retrying to death. Apply AFTER crash_recovery so it wraps it."""
+def apply_antistuck(panic_limit=4):
+    """Breaks AA's Cyclic-Panic CRASH: AA's guard raises RuntimeError after 5 loop
+    iterations with NO game turn advancing (agent.py:1546) -- the deep-run crash
+    'Cyclic Panic: Monster on a next tile when moving'. We detect the same thing AA does
+    -- a FROZEN game turn (blstats.time not advancing across consecutive panics = the
+    strategy is truly stuck, no action completing) -- and BREAK OUT (a step in a free
+    direction, else a search) at panic_limit=4, one before the guard trips at 5, so the
+    breakout advances a turn and resets AA's inactivity counter.
+
+    Keying on frozen TIME (not message or position) is what makes it precise: it fires
+    ONLY during a real no-progress loop, never on transient panics where actions still
+    land between them (those advance time -> counter resets). An earlier msg-based
+    panic_limit=3 fired 8-24x/game and regressed depth 6.0->5.0 / Minetown 7->5 by
+    derailing normal nav. Apply AFTER crash_recovery so it wraps it."""
     from autoascend.agent import Agent
     from autoascend.exceptions import AgentPanic
     if getattr(Agent, "_lore_antistuck", False):
@@ -1146,15 +1152,18 @@ def apply_antistuck(panic_limit=20):
 
     def handle(self, exc):
         if isinstance(exc, AgentPanic):
+            # count CONSECUTIVE panics while the game turn is FROZEN -- the exact
+            # condition AA's cyclic guard kills at 5. Time advancing between panics means
+            # the char is still acting (normal play) -> reset, do not intervene.
             try:
-                pos = (int(self.blstats.y), int(self.blstats.x))
+                t = int(self.blstats.time)
             except Exception:
-                pos = None
-            if pos is not None and pos == self.__dict__.get("_lore_stuck_pos"):
+                t = None
+            if t is not None and t == self.__dict__.get("_lore_stuck_time"):
                 self.__dict__["_lore_stuck_n"] = self.__dict__.get("_lore_stuck_n", 0) + 1
             else:
-                self.__dict__["_lore_stuck_pos"] = pos
-                self.__dict__["_lore_stuck_n"] = 0
+                self.__dict__["_lore_stuck_time"] = t
+                self.__dict__["_lore_stuck_n"] = 1
             if self.__dict__.get("_lore_stuck_n", 0) >= panic_limit:
                 self.__dict__["_lore_stuck_n"] = 0
                 _bump("antistuck_breakout")
