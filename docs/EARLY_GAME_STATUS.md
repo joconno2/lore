@@ -9,8 +9,20 @@ Character: legit dwarven Valkyrie (`Val-Dwa-Fem-Law`), full fair-play stack.
 |-----|-------|--------|
 | Starvation (the eating BUG) | `apply_eat_fresh` (LORE_EATFRESH), lore_patches.py | 38% → ~0–12% starvation |
 | Excalibur (kit foundation) | `excalibur_fix.py` (standalone), needs a stack flag | 8% → 58% |
+| Combat wall (passive death) | `combat_emergency.py` (standalone), needs a stack flag | combat 9–10 → 7, first survivor-to-cap |
 | Cyclic-panic crash | `apply_antistuck` frozen-time key | crashes 3→2, no depth/Minetown regression |
 | Poison res | `apply_poison_wisdom` | 40% → 60% |
+
+**Combat wall = a PREEMPT-ORDERING bug (validated over ~13 diagnostics).** At low HP with a
+hostile monster adjacent, AA's `fight2`/Elbereth logic was NEVER REACHED — a higher preempt
+starved it, so AA did eat/explore/menu actions while the monster bit it to death (passive
+death to trivial monsters even holding Excalibur). Proof: `get_visible_monsters` not called at
+low HP; `hp_discipline` (boosts elbereth PRIORITY) fired only 4/12 because `elbereth_action`
+is barely called. Fix (`combat_emergency`): a NARROW top preempt runs AA's own `fight2` exactly
+when HP<crit AND a hostile monster is adjacent. Composes with `hp_discipline` (reach fight2 →
+boost elbereth). PARTIAL: starvation +1→3 (forcing fight2 delays eating / char lives to the
+food-scarcity residual — tune crit_frac), and the char now dies to tougher/ranged threats
+(wargs, bolts, rothes) = the next layer, which needs disengage/heal, not just fight2.
 
 Stack MUST include `LORE_SOKOPATCH` + `LORE_SOKOFIX` (the AssertionError crashes are
 Sokoban solver desyncs; those levers fix them). Reframes codified in memory + `LORE_PRINCIPLES.md`.
