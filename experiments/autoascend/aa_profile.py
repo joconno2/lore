@@ -80,6 +80,11 @@ if os.environ.get("LORE_ANTISTUCK") == "1":
     # (500-1600 panics at one tile). Break out of the loop instead of retrying to death.
     import lore_patches
     lore_patches.apply_antistuck()
+if os.environ.get("LORE_DIVE") == "1":
+    # traced starvation root: AA search-loops hunting the Mines entrance, fixating on one
+    # level. Bound the search under starvation pressure so AA's own nav moves on / descends.
+    import lore_patches
+    lore_patches.apply_dive_when_stuck()
 if os.environ.get("LORE_FULL") == "1":
     # full stack, perfect-knowledge where applicable: structural robustness +
     # food-aware unstick + pro-survival disengage. The combined ceiling test.

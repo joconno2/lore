@@ -1165,3 +1165,43 @@ def apply_antistuck(panic_limit=20):
     Agent.handle_exception = handle
     Agent._lore_antistuck = True
     return ["antistuck (panic_limit=%d)" % panic_limit]
+
+
+def apply_dive_when_stuck(search_cap=40):
+    """AA's #1 starvation cause (traced): it SEARCH-LOOPS hunting the Gnomish Mines
+    entrance (randomly on DL2-4) but FIXATES on the current level -- explore1 with
+    search_prio_limit=None searches a level exhaustively (search(5) in a loop) instead
+    of descending to check DL3/DL4. Worst case: 1499 SEARCH + 1264 count-prefixes, 6478
+    steps on DL2, starved without leaving DL2.
+
+    Fix (uses AA's OWN navigation, no manual descend injection): when Hungry and the
+    current DoD level is already over-searched, override the infinite-search caller's
+    search_prio_limit from None to 0. explore1 then does only high-priority searching
+    and RETURNS when spent (open_visit_search line 399-402) instead of wall-searching to
+    death -- so AA's own go_to_least_explored_level moves on to explore another level and
+    continue the Mines hunt deeper. Only fires under starvation pressure on an
+    over-searched DoD level; normal (not-hungry) exploration keeps full search."""
+    from autoascend.exploration_logic import ExplorationLogic
+    from autoascend.glyph import Hunger
+    from autoascend.level import Level
+    if getattr(ExplorationLogic, "_lore_dive", False):
+        return ["dive_when_stuck (already applied)"]
+    _orig = ExplorationLogic.explore1
+
+    def explore1(self, search_prio_limit=0, *a, **k):
+        if search_prio_limit is None:  # the exhaustive-search caller
+            try:
+                ag = self.agent
+                lvl = ag.current_level()
+                if (lvl.dungeon_number == Level.DUNGEONS_OF_DOOM
+                        and int(ag.blstats.hunger_state) >= int(Hunger.HUNGRY)
+                        and int(lvl.search_count.sum()) > search_cap):
+                    search_prio_limit = 0  # bound it -> explore1 returns, AA moves on
+                    _bump("dive_bounded_search")
+            except Exception:
+                pass
+        return _orig(self, search_prio_limit, *a, **k)
+
+    ExplorationLogic.explore1 = explore1
+    ExplorationLogic._lore_dive = True
+    return ["dive_when_stuck (search_cap=%d)" % search_cap]
