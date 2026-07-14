@@ -86,11 +86,19 @@ def _cpray(self):
     return _orig_pray(self)
 _Ag.pray = _cpray
 
-env = gym.make("NetHackChallenge-v0", no_progress_timeout=1000) if os.environ.get("LORE_NPT")=="1" else gym.make("NetHackChallenge-v0")
+# LORE_ROLE as a full character spec (e.g. "Val-Dwa-Fem-Law") is the legitimate
+# character-select: NetHackChallenge honors `character=` and keeps the full 113-action
+# space AA needs (verified). This is not a cheat and not start-scumming. A bare role
+# name (e.g. "valkyrie") falls back to the older reseed-until-role method below.
+_role = os.environ.get("LORE_ROLE", "")
+_char = _role if "-" in _role else "@"
+_kw = {"character": _char}
+if os.environ.get("LORE_NPT") == "1": _kw["no_progress_timeout"] = 1000
+env = gym.make("NetHackChallenge-v0", **_kw)
 try: env.seed(seed, seed)
 except Exception: pass
-if os.environ.get("LORE_ROLE"):
-    _want=os.environ["LORE_ROLE"].lower()
+if _role and "-" not in _role:
+    _want=_role.lower()
     import nle.nethack as _nh
     from autoascend import agent as _al
     _s2=seed
