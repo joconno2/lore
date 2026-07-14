@@ -76,6 +76,14 @@ if os.environ.get("LORE_FULL") == "1":
     lore_patches.apply_unstick_dl1()
     lore_patches.apply_survival_oracle(mock=True)
 
+# obs decode robustness (always on): clip >127 bytes at the single entry point so
+# no bytes.decode() ever crashes the agent (the 'utf-8' Cyclic Panic). Pure safety.
+try:
+    import lore_patches as _lp0
+    _lp0.apply_obs_sanitize()
+except Exception:
+    pass
+
 from autoascend.agent import Agent as _Ag
 _orig_pray = _Ag.pray
 _PRAY = {"n": 0, "turns": []}
@@ -113,6 +121,9 @@ if _role and "-" not in _role:
 
 _MSGS, _TRAJ = [], []
 _max_depth = [1]
+# KB-wisdom markers (the veteran's-check, not depth): poison res + key intrinsics
+# acquired, best AC reached, when the char left DL1 (over-farming proxy).
+_ac_min = [99]; _intr = set(); _dl1exit = [0]
 # TURN CAP: anti-starvation etc. make the char survive very long -> games exceed
 # the wall-clock docker timeout and write NO json (lost data). Cap turns so every
 # game ENDS and records; a capped game = "survived to the cap at DL X" (a GOOD
@@ -130,6 +141,16 @@ def _hook(a):
         bl = o["blstats"]
         t, dep, hp, mhp, xl, hung = int(bl[20]), int(bl[12]), int(bl[10]), int(bl[11]), int(bl[18]), int(bl[21])
         if dep > _max_depth[0]: _max_depth[0] = dep
+        try:
+            _ac = int(bl[16])
+            if _ac < _ac_min[0]: _ac_min[0] = _ac
+        except Exception: pass
+        if dep > 1 and _dl1exit[0] == 0: _dl1exit[0] = t
+        _ml = m.lower()
+        for _ph, _in in (("feel healthy", "poison"), ("especially healthy", "poison"),
+                         ("momentary chill", "fire"), ("full of hot air", "cold"),
+                         ("wide awake", "sleep"), ("strange mental acuity", "telepathy")):
+            if _ph in _ml: _intr.add(_in)
         if _CAP and t > _CAP:
             raise KeyboardInterrupt("turn_cap")
         if not _TRAJ or t - _TRAJ[-1][0] >= 250:
@@ -205,6 +226,11 @@ rec = {"seed": seed, "score": s.get("score"), "turns": s.get("turns"),
        "agent_panic": s.get("agent_panic"), "prayers": _PRAY["n"],
        "key_items": sorted(set(keyitems)), "gold_last": s.get("gold_last"),
        "max_turns_on_position": s.get("max_turns_on_position"),
+       # KB-wisdom scorecard (veteran's-check, not depth):
+       "poison_res": ("poison" in _intr), "intrinsics": sorted(_intr),
+       "ac_best": (None if _ac_min[0] == 99 else _ac_min[0]),
+       "dl1_exit_turn": _dl1exit[0],
+       "angered_peaceful": any(k in low for k in ("watch", "shopkeeper", "kops", "guard", "the peaceful", " murder")),
        "traj": _TRAJ, "end_reason": end[:120], "msgs_tail": " || ".join(_MSGS[-5:])[:250],
        "t": round(time.time() - t0)}
 json.dump(rec, open(OUT, "w"), default=str)
