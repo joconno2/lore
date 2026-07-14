@@ -85,6 +85,11 @@ if os.environ.get("LORE_DIVE") == "1":
     # level. Bound the search under starvation pressure so AA's own nav moves on / descends.
     import lore_patches
     lore_patches.apply_dive_when_stuck()
+if os.environ.get("LORE_LIGHT") == "1":
+    # AA has zero light-source handling -> navigates the dark Mines blind -> search-loops
+    # to starvation. Apply a held lamp/lantern on dark levels so stairs become visible.
+    import lore_patches
+    lore_patches.apply_use_light()
 if os.environ.get("LORE_FULL") == "1":
     # full stack, perfect-knowledge where applicable: structural robustness +
     # food-aware unstick + pro-survival disengage. The combined ceiling test.

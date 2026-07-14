@@ -1230,3 +1230,52 @@ def apply_dive_when_stuck(search_cap=40):
     Agent.search = search
     Agent._lore_dive = True
     return ["dive_when_stuck (active-descend, search_cap=%d)" % search_cap]
+
+
+def apply_use_light():
+    """AA has ZERO light-source handling (verified: no lamp/candle/lantern use; the
+    is_light_level milestone is commented out). So it navigates the DARK Gnomish Mines
+    blind -- downstairs in dark rooms stay invisible and it wall-search-loops, burning
+    hunger to starvation. A veteran lights a lamp so dark rooms (and their stairs) become
+    visible within the light radius (brass lantern r3, oil lamp r2). This hooks Agent.search
+    -- the moment AA is lost in the dark is exactly when light pays off -- and, if the char
+    holds an UNLIT lamp/lantern on a dark level, applies it (once; a lit lamp then stays on
+    and illuminates as the char moves, this level and deeper). Candles are skipped (they
+    need a candelabrum). If no light source or already lit, falls through to normal search
+    (no behavior change) -- so it only ever helps."""
+    from autoascend.agent import Agent
+    from autoascend.item import flatten_items
+    import nle.nethack as _nh
+    if getattr(Agent, "_lore_uselight", False):
+        return ["use_light (already applied)"]
+    _orig_search = Agent.search
+
+    def _unlit_light_source(self):
+        for it in flatten_items(self.inventory.items):
+            nm = str(it).lower()
+            if ("lamp" in nm or "lantern" in nm) and "candle" not in nm \
+                    and "(lit)" not in nm and "no oil" not in nm and "broken" not in nm:
+                return it
+        return None
+
+    def search(self, max_count=1):
+        try:
+            lvl = self.current_level()
+            lit = self.__dict__.setdefault("_lore_lit_levels", set())
+            if lvl.key() not in lit and not lvl.is_light_level():
+                src = _unlit_light_source(self)
+                if src is not None:
+                    lit.add(lvl.key())
+                    with self.atom_operation():
+                        src = self.inventory.move_to_inventory(src)
+                        self.step(_nh.Command.APPLY)
+                        self.type_text(self.inventory.items.get_letter(src))
+                    _bump("use_light")
+                    return  # let explore re-evaluate with the now-lit surroundings
+        except Exception:
+            pass
+        return _orig_search(self, max_count)
+
+    Agent.search = search
+    Agent._lore_uselight = True
+    return ["use_light"]
