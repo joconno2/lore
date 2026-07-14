@@ -38,10 +38,10 @@ cannibalism / not a class issue (the human starved identically).
 
 ## Diagnosed frontier (all bugs, not difficulty)
 
-- **Combat is now the wall (≈8/12), and it's HP-management, not kit.** Dies to garter
-  snakes / little dogs at ~1 HP *even holding Excalibur*. Fix is disengage/Elbereth when
-  low — the work already in the tree. Excalibur helps (ends fights fast) but doesn't save
-  the low-HP deaths alone.
+- **Combat wall — SOLVED (partial), see the Committed-wins table.** CORRECTION to the earlier
+  read: it is NOT HP-management/Elbereth-priority — it is a PREEMPT-ORDERING bug (`fight2`
+  never reached at low HP). `combat_emergency` cracks it (9-10→7). Remaining combat deaths are
+  to tougher/ranged threats (the next layer, needs disengage/heal).
 - **The `anti_starvation` prayer band-aid is harmful** — prays unsafe and gets smited
   ("wrath of Tyr"). With `eat_fresh` feeding the char, that prayer path should be cut.
 - **Residual starvation (≈12%)** is genuine food scarcity (fighting uneatable
