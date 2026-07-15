@@ -12,17 +12,26 @@ Sokoban/early bot with no descent/endgame. The char burns its whole 40k-turn bud
 searching shallow levels because it has no deep objective after the (usually-failed) early milestones.
 See [[lore-nethackchallenge-unseedable]] (why the old survival-rate A/Bs were noise).
 
-Fix (v1, ceiling probe): force self.milestone -> GO_DOWN once the char has an early foothold
-(XL >= dive_xl), so it stops puttering and runs AA's existing (stubbed-but-functional) descent
-toward (DoD, 100). This SKIPS Sokoban's reflection amulet for now -- a deliberate first isolation to
-answer "does diving raise the depth ceiling at all?" If the ceiling rises past DL12, iterate to do
-Sokoban (reflection) first, then dive. Measured by max_depth + kit acquired, NOT survival rate.
+Fix: force self.milestone -> GO_DOWN once the char has an early foothold (XL >= dive_xl), so it stops
+puttering and runs AA's existing (stubbed-but-functional) descent toward (DoD, 100).
+
+Two verified effects (capagg, n=100-147/arm, ceiling axis):
+ 1) CEILING: max depth DL12 -> 21 (Medusa's depth). v1 win, committed 067086c at dive_xl=6.
+ 2) EXCALIBUR: diving EARLIER raises Excalibur 32% (XL6) -> ~41% (XL1/XL3), consistent across both
+    early arms, same ceiling (p90=12), no downside (Sokoban same, starvation lower). Pooled early-dive
+    vs XL6 p~=0.055. MECHANISM: an early dive keeps the char in the fountain-rich DoD instead of
+    branching into the fountain-poor Mines -- the exact Excalibur bottleneck (fountain access) that
+    the other agent's DIRECT fountain-routing (excalibur_priority) could not crack without getting the
+    fragile char killed. Descent timing (safe) gets the fountains that routing (dangerous) could not.
+    Excalibur is the MASTER lever (WITH it 40% reach DL12+, WITHOUT 1%), so +9pp Excalibur = more
+    deep-capable chars. Default lowered 6 -> 3 (nearly max Excalibur, slightly better ceiling than XL1).
+Measured by max_depth + Excalibur%, NOT survival rate. See [[lore-ceiling-not-floor]].
 """
 from autoascend import global_logic as _gl
 from autoascend.global_logic import Milestone as _MS
 
 
-def apply(dive_xl=6):
+def apply(dive_xl=3):
     if getattr(_gl.GlobalLogic, "_lore_divedeep", False):
         return ["dive_deep (already applied)"]
     _orig_cs = _gl.GlobalLogic.current_strategy
