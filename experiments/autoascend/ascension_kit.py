@@ -155,14 +155,18 @@ def apply():
         except Exception:
             hp, mhp = 1, 1
 
-        # ---- (1) reachable conveyer corpse, whole level, nearest-first ----
+        # ---- (1) reachable conveyer corpse, nearest-first ----
+        # Cap the walk: crossing the whole level to a corpse exposed the char (paired A/B: the
+        # unbounded hunt added +12 combat deaths). A conveyer worth eating is usually one we just
+        # made; don't traverse into danger for a distant one.
+        CORPSE_REACH = 14
         corpse = None
         try:
             level = agent.current_level()
             dis = agent.bfs()
             best = None
             for (y, x), mapping in list(level.corpses_to_eat.items()):
-                if dis[y, x] == -1 or level.shop[y, x]:
+                if dis[y, x] == -1 or dis[y, x] > CORPSE_REACH or level.shop[y, x]:
                     continue
                 for monster_id, age in mapping.items():
                     if (agent.blstats.time - age) > 40:
@@ -214,19 +218,19 @@ def apply():
                 pass
             return
 
-        # ---- (2) hunt a safe live conveyer (only with an HP buffer, not mid-swarm) ----
-        if hp < 0.55 * mhp:
+        # ---- (2) hunt a safe live conveyer (short leash, big HP buffer, no nearby threats) ----
+        if hp < 0.7 * mhp:
             yield False
             return
         prey = None
         try:
             mons = agent.get_visible_monsters()
-            # already in melee? let AA fight; don't yank it toward a distant conveyer.
-            if any(m[0] <= 1 for m in mons):
+            # don't hunt if ANYTHING hostile is close -- the char is already in a fight or about to be.
+            if any(m[0] <= 3 for m in mons):
                 yield False
                 return
             for dist, my, mx, pm, glyph in mons:
-                if dist <= 0 or dist > 25:
+                if dist <= 0 or dist > 8:
                     continue
                 nm = (getattr(pm, "mname", "") or "").lower()
                 if any(w in nm for w in _NO_MELEE):
