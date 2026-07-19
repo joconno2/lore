@@ -14,11 +14,16 @@ from autoascend.glyph import MON
 from autoascend.glyph import monflag as _mf
 from autoascend.item import flatten_items
 
+import os
+_TRACE = os.environ.get("LORE_KIT_TRACE") == "1"
 _MR = {"poison": _mf.MR_POISON, "fire": _mf.MR_FIRE, "cold": _mf.MR_COLD,
        "shock": _mf.MR_ELEC, "sleep": _mf.MR_SLEEP}
+# Exact gain messages from the KB (data/wiki/pages/*resistance*). Detected off agent.message to
+# track what we've actually acquired.
 _GAIN = [("feel healthy", "poison"), ("especially healthy", "poison"),
          ("momentary chill", "fire"), ("full of hot air", "cold"),
-         ("wide awake", "sleep"), ("shock", "shock"),
+         ("wide awake", "sleep"),
+         ("currently feels amplified", "shock"), ("grounded in reality", "shock"),
          ("strange mental acuity", "telepathy"), ("mind is clear", "telepathy")]
 
 
@@ -37,18 +42,28 @@ def _note(agent, msg):
 
 
 def _conveys(monster_id):
+    """What eating this monster's corpse actually grants. Uses permonst.mconveys -- the game's own
+    conveyance mask (KB-verified: gelatinous cube mconveys=0x17 = fire|cold|sleep|shock, correctly
+    EXCLUDING the poison/acid/stone it merely resists). Telepathy is the special eye/flayer case."""
     out = set()
     try:
         pm = MON.permonst(monster_id)
-        mr = getattr(pm, "mresists", 0)
+        conv = getattr(pm, "mconveys", 0)
         for key, flag in _MR.items():
-            if mr & flag:
+            if conv & flag:
                 out.add(key)
-        if "floating eye" in (pm.mname or "").lower() or "mind flayer" in (pm.mname or "").lower():
+        nm = (pm.mname or "").lower()
+        if "floating eye" in nm or "mind flayer" in nm:
             out.add("telepathy")
     except Exception:
         pass
     return out
+
+
+# Classes with a passive counterattack (elemental/acid) or that split when hit -- eat their corpse
+# if it's lying there, but NEVER melee-hunt them. Name-matched off the KB conveyer tables.
+# "eye" covers floating eye (melee = gaze paralysis death -- telepathy comes from the THROW-hunt).
+_NO_MELEE = ("mold", "jelly", "pudding", "ooze", "cube", "blob", "fungus", "lichen", "eye")
 
 
 def _unsafe(agent, monster_id):
@@ -124,17 +139,24 @@ def apply():
             pass
 
     @Strategy.wrap
-    def eat_for_intrinsics(agent):
+    def pursue_intrinsics(agent):
+        # Actively GO GET the intrinsics (Jim: work harder than eating what's under the foot).
+        # (1) walk to ANY reachable safe conveyer corpse on the level, no distance cap; (2) if none,
+        # hunt a safe LIVE conveyer -- close on it so AA's combat kills it and drops a corpse.
         _note(agent, agent.message)
-        # Gate behind the XL5 fountain-dip; wandering to corpses cost Excalibur (32->17%).
-        if agent.blstats.experience_level < 6:
-            yield False
-            return
         want = (set(_MR.keys()) | {"telepathy"}) - _have(agent)
         if not want:
             yield False
             return
-        target = None
+        cy, cx = int(agent.blstats.y), int(agent.blstats.x)
+        try:
+            hp = agent.blstats.hitpoints
+            mhp = max(1, agent.blstats.max_hitpoints)
+        except Exception:
+            hp, mhp = 1, 1
+
+        # ---- (1) reachable conveyer corpse, whole level, nearest-first ----
+        corpse = None
         try:
             level = agent.current_level()
             dis = agent.bfs()
@@ -143,50 +165,99 @@ def apply():
                 if dis[y, x] == -1 or level.shop[y, x]:
                     continue
                 for monster_id, age in mapping.items():
-                    if (agent.blstats.time - age) > 30:
+                    if (agent.blstats.time - age) > 40:
                         continue
                     conv = _conveys(monster_id) & want
                     if not conv or _unsafe(agent, monster_id):
                         continue
                     try:
                         pm = MON.permonst(monster_id)
-                        lvl, poisonous = pm.mlevel, bool(pm.mflags1 & MON.M1_POIS)
+                        poisonous = bool(pm.mflags1 & MON.M1_POIS)
+                        mlvl = int(pm.mlevel)
                     except Exception:
-                        lvl, poisonous = 0, True
-                    is_telep = "telepathy" in conv
-                    if not is_telep and lvl < 3:
-                        continue
-                    d = dis[y, x]
-                    if is_telep:
+                        poisonous, mlvl = True, 0
+                    # per-eat conveyance is a CHANCE that scales with monster level (KB): eat the
+                    # highest-level SAFE conveyer first (best odds, and cubes convey 4 at once),
+                    # poisonous corpses last (they cost HP/Str until we hold poison res).
+                    if "telepathy" in conv:
                         tier = 0
                     elif not poisonous:
-                        if d > 8:
-                            continue
                         tier = 1
                     else:
-                        if d > 3:
-                            continue
                         tier = 2
-                    score = (tier, d)
+                    score = (tier, -mlvl, int(dis[y, x]))
                     if best is None or score < best[0]:
                         best = (score, y, x, monster_id)
             if best is not None:
-                target = best
+                corpse = best
         except Exception:
-            target = None
-        if target is None:
+            corpse = None
+
+        if corpse is not None:
+            yield True
+            try:
+                _, ty, tx, monster_id = corpse
+                if _TRACE:
+                    import sys
+                    print("KIT eat-target %s want=%s" % (MON.permonst(monster_id).mname, sorted(want)), file=sys.stderr)
+                if (ty, tx) != (cy, cx):
+                    agent.go_to(ty, tx)
+                for item in agent.inventory.items_below_me:
+                    if item.is_corpse() and item.monster_id == monster_id:
+                        agent.inventory.eat(item)
+                        if _TRACE:
+                            import sys
+                            print("KIT ate %s msg=%r" % (MON.permonst(monster_id).mname, str(agent.message)[:60]), file=sys.stderr)
+                        break
+                _note(agent, agent.message)
+            except Exception:
+                pass
+            return
+
+        # ---- (2) hunt a safe live conveyer (only with an HP buffer, not mid-swarm) ----
+        if hp < 0.55 * mhp:
+            yield False
+            return
+        prey = None
+        try:
+            mons = agent.get_visible_monsters()
+            # already in melee? let AA fight; don't yank it toward a distant conveyer.
+            if any(m[0] <= 1 for m in mons):
+                yield False
+                return
+            for dist, my, mx, pm, glyph in mons:
+                if dist <= 0 or dist > 25:
+                    continue
+                nm = (getattr(pm, "mname", "") or "").lower()
+                if any(w in nm for w in _NO_MELEE):
+                    continue
+                if getattr(pm, "mlevel", 99) > 6:
+                    continue
+                try:
+                    mid = MON.id_from_name(pm.mname)
+                except Exception:
+                    continue
+                if not (_conveys(mid) & want) or _unsafe(agent, mid):
+                    continue
+                mlvl = int(getattr(pm, "mlevel", 0))
+                key = (-mlvl, dist)  # prefer the higher-level conveyer (better odds), then nearer
+                if prey is None or key < prey[0]:
+                    prey = (key, my, mx, dist)
+        except Exception:
+            prey = None
+        if prey is None:
             yield False
             return
         yield True
         try:
-            _, ty, tx, monster_id = target
-            if (ty, tx) != (agent.blstats.y, agent.blstats.x):
-                agent.go_to(ty, tx)
-            for item in agent.inventory.items_below_me:
-                if item.is_corpse() and item.monster_id == monster_id:
-                    agent.inventory.eat(item)
-                    break
-            _note(agent, agent.message)
+            _, my, mx, pdist = prey
+            if _TRACE:
+                import sys
+                print("KIT hunt-live want=%s dist=%d" % (sorted(want), pdist), file=sys.stderr)
+            if abs(my - cy) <= 1 and abs(mx - cx) <= 1:
+                agent.melee_attack(my, mx)
+            else:
+                agent.go_to(my, mx, stop_one_before=True)
         except Exception:
             pass
 
@@ -195,7 +266,7 @@ def apply():
     def patched_gs(self):
         return _orig_gs(self).preempt(self.agent, [
             hunt_floating_eye(self.agent).every(3),
-            eat_for_intrinsics(self.agent).every(8),
+            pursue_intrinsics(self.agent).every(6),
         ])
 
     _gl.GlobalLogic.global_strategy = patched_gs
