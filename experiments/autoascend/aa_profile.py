@@ -95,6 +95,39 @@ if os.environ.get("LORE_EATFRESH") == "1":
     # corpses rot). Eat any reachable eatable corpse promptly whenever not Satiated.
     import lore_patches
     lore_patches.apply_eat_fresh()
+if os.environ.get("LORE_EATSMART") == "1":
+    # tuned eat_fresh: eat the kill BELOW you when not Satiated (no rot, no nav), but only
+    # NAVIGATE to fetch when actually Hungry -- fixes starvation without derailing Sokoban/Excalibur.
+    import lore_patches
+    lore_patches.apply_eat_smart(radius=int(os.environ.get("LORE_EATRADIUS", "1")))
+if os.environ.get("LORE_WEARBODY") == "1":
+    # AC foundation: wear a found dwarvish mithril-coat (biggest early AC jump for a dwarf)
+    # even if BUC-unknown -- suit slot only, KB-safe. Fed char dies to trivial monsters at AC 0.
+    import lore_patches
+    lore_patches.apply_wear_body_upgrade()
+if os.environ.get("LORE_NOOP") == "1":
+    import lore_patches
+    lore_patches.apply_noop_preempt()   # diagnostic: does wrapping global_strategy alone derail?
+if os.environ.get("LORE_ELBEMERG") == "1":
+    # combat-survival: re-enable AA's commented-out Elbereth low-HP escape -- the char dies to
+    # trivial monsters at low HP with no heal/prayer; Elbereth (free, instant) scares them off.
+    import lore_patches
+    lore_patches.apply_elbereth_emergency()
+if os.environ.get("LORE_EXCAL") == "1":
+    # kit foundation (concurrent agent's excalibur_fix.py): dip for Excalibur at XL5+ unthrottled
+    # -> 8%->58%. Excalibur ends early fights fast -> helps the combat-survival wall.
+    import excalibur_fix
+    excalibur_fix.apply()
+if os.environ.get("LORE_HPDISC") == "1":
+    # THE combat-wall fix (in-flow, not a preempt): at critically low HP, boost the Elbereth
+    # disengage priority so it BEATS melee. Standalone module (avoids shared-file collision).
+    import hp_discipline
+    hp_discipline.apply()
+if os.environ.get("LORE_SOKOFIRST") == "1":
+    # into-Sokoban-strong: do Sokoban BEFORE the deep Mines (the fed char bogs in the Mines
+    # and dies before the Sokoban milestone). Milestone-progression remap, no AA source edit.
+    import lore_patches
+    lore_patches.apply_sokoban_first()
 if os.environ.get("LORE_FULL") == "1":
     # full stack, perfect-knowledge where applicable: structural robustness +
     # food-aware unstick + pro-survival disengage. The combined ceiling test.
@@ -229,7 +262,11 @@ try:
         nm = str(it).lower()
         for tag in ("reflection", "wand of wishing", "excalibur", "magic marker",
                     "bag of holding", "magic lamp", "unicorn horn", "speed boots",
-                    "dragon scale", "ring of free action", "amulet of life"):
+                    "dragon scale", "ring of free action", "amulet of life",
+                    # kit body/AC + luck pieces the audit checks (were never captured -> false 0%)
+                    "mithril", "luckstone", "crystal plate", "gray dragon scale",
+                    "silver dragon scale", "cloak of magic resistance", "cloak of protection",
+                    "elven mithril"):
             if tag in nm: keyitems.append(tag)
 except Exception:
     pass
