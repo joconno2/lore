@@ -28,8 +28,13 @@ def apply():
             _, y, x, mon, _ = monster
             name = (mon.mname or "").lower()
             if any(p in name for p in _PET):
+                # You petrify from the KILL only when striking with BARE HANDS. A wielded weapon
+                # (Excalibur!) OR worn gloves makes melee safe. The old check looked at gloves only,
+                # so a weapon-wielding char was wrongly forbidden from killing a slow cockatrice --
+                # it got cornered and stoned instead (the #1 petrif-death cause on equipped runs).
+                main = getattr(agent.inventory.items, "main_hand", None)
                 gloves = getattr(agent.inventory.items, "gloves", None)
-                if gloves is None:   # bare-handed -> petrifies on the kill; never melee
+                if main is None and gloves is None:   # truly bare-handed -> would petrify; never melee
                     try:
                         import lore_patches as _lp
                         _lp._bump("no_melee_petrifier")
