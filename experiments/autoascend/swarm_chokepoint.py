@@ -3,8 +3,12 @@
 The "CRASHES/DEAD-END (2026-07-15: 'generator' object has no attribute 'strategy')" verdict was WRONG --
 that crash was a STALE test-harness artifact and does NOT reproduce (8/8 smoke seeds clean). This lever
 was never actually measured. Deterministic paired A/B, 60 seeds, committed-stack baseline vs +this:
-  swarm_n=3: combat 44->40 (-4), reached Sokoban 6->8 (+2), survived-cap 1->3 (+2); paired 7 wins / 4 regs.
+  swarm_n=3 + peaceful/shop guard: combat 44->38 (-6), paired 12 wins / 6 regs -- the committed version.
+  swarm_n=3 (no guard):  combat 44->40 (-4), paired 7/4 (one reg was a shopkeeper aggravation -> the guard).
   swarm_n=2: combat 44->39 (-5) BUT Sokoban 6->4 (-2, over-retreats, hurts progression) + more paralysis.
+NOTE: lowering combat exposes the food-economy wall behind it (starvation 9->16: the char now survives the
+fights and starves deeper). Combat+starv total flat; the COMBAT wall itself genuinely dropped. Most paired
+"regs" are benign death-shifts (baseline starved/poisoned -> swarm survived that, died later in combat).
 n=3 is the pick: reduces combat AND improves progression. First positive signal after 6 ruled-out combat
 approaches (heal_when_safe, corridor_positioning, early_disengage, wand_zap_guard, retreat_swarm, and the
 naive version of this). Residual: ~1/59 games hit the pre-existing cyclic-panic ([[aa-crash-fixes]],
@@ -55,11 +59,16 @@ def apply(swarm_n=3, crit_frac=0.25):
 
             best = None
             best_key = (cur_adj, 9)
+            peaceful = agent.monster_tracker.peaceful_monster_mask
             for dy, dx in _DIRS:
                 ny, nx = py + dy, px + dx
                 if not (0 <= ny < H and 0 <= nx < W) or dis[ny, nx] != 1:
                     continue
                 if any((m[1], m[2]) == (ny, nx) for m in hostiles):
+                    continue
+                # never retreat by SWAPPING onto a peaceful monster (angers shopkeepers/priests) or
+                # deeper INTO a shop -- the one true regression seen was a shopkeeper aggravation.
+                if peaceful[ny, nx] or lvl.shop_interior[ny, nx]:
                     continue
                 nadj = sum(1 for m in hostiles if utils.adjacent((ny, nx), (m[1], m[2])))
                 key = (nadj, open_nb(ny, nx))
