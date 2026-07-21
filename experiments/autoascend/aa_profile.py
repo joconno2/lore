@@ -184,6 +184,19 @@ _max_depth = [1]
 # KB-wisdom markers (the veteran's-check, not depth): poison res + key intrinsics
 # acquired, best AC reached, when the char left DL1 (over-farming proxy).
 _ac_min = [99]; _ac_last = [None]; _intr = set(); _dl1exit = [0]
+import collections as _col
+import nle.nethack as _nhg
+_DLOG = _col.deque(maxlen=50)   # death forensics: the last ~50 turns (t,dep,hp,mhp,ac,adj_mons,action,msg)
+def _adj_mons(o, y, x):
+    try:
+        g = o["glyphs"]; c = 0
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if (dy or dx) and 0 <= y + dy < g.shape[0] and 0 <= x + dx < g.shape[1]:
+                    if _nhg.glyph_is_monster(int(g[y + dy, x + dx])): c += 1
+        return c
+    except Exception:
+        return -1
 # TURN CAP: anti-starvation etc. make the char survive very long -> games exceed
 # the wall-clock docker timeout and write NO json (lost data). Cap turns so every
 # game ENDS and records; a capped game = "survived to the cap at DL X" (a GOOD
@@ -217,6 +230,10 @@ def _hook(a):
             raise KeyboardInterrupt("turn_cap")
         if not _TRAJ or t - _TRAJ[-1][0] >= 250:
             _TRAJ.append((t, dep, xl, round(hp / max(1, mhp), 2), hung, _ac_last[0]))
+        # death forensics: fine-grained last-N-turns log (only record on a new game-turn to stay compact)
+        if hp > 0 and (not _DLOG or _DLOG[-1][0] != t):
+            _DLOG.append((t, dep, hp, mhp, _ac_last[0], _adj_mons(o, int(bl[1]), int(bl[0])),
+                          int(a) if a is not None else -1, m[:38]))
     except Exception: pass
     return r
 env.step = _hook
@@ -316,6 +333,7 @@ rec = {"seed": seed, "score": s.get("score"), "turns": s.get("turns"),
        # KB-wisdom scorecard (veteran's-check, not depth):
        "poison_res": ("poison" in _intr), "intrinsics": sorted(_intr),
        "ac_best": (None if _ac_min[0] == 99 else _ac_min[0]), "ac_death": _ac_last[0], "kit": kit,
+       "death_log": list(_DLOG),
        "dl1_exit_turn": _dl1exit[0],
        "angered_peaceful": any(k in low for k in ("watch", "shopkeeper", "kops", "guard", "the peaceful", " murder")),
        "traj": _TRAJ, "end_reason": end[:120], "msgs_tail": " || ".join(_MSGS[-5:])[:250],
