@@ -1,10 +1,13 @@
-"""SHELVED 2026-07-21 -- right fix, blocked on robustness. Smoke: reads+IDs scrolls (FOUND the scroll of
-identify, the ID engine) but CRASHES ~30% -- reading a scroll of PUNISHMENT chains an iron ball AA can't
-move with (assert crash), and a scroll of TELEPORT relocates the char into a cyclic-panic. AA was never
-built to survive the CONSEQUENCES of reading. Fix requires the robustness layer first (state-detector +
-move-tolerance + punishment/teleport recovery, R1-R3 in docs/AGENT_ARCHITECTURE_ROADMAP.md §2.1). This is
-Exhibit A of that roadmap: the reading logic is correct; the agent's lack of a robust foundation is the
-blocker. Do NOT commit into the stack until R1-R3 land (fails the QA crash-rate gate, §4.3).
+"""SHELVED 2026-07-21 -- blind read-ID is NET-NEGATIVE on the ceiling. Measured paired A/B, 60 seeds, on the
+emergency-stack baseline + robustness (854b436, so crashes are NOT the issue): crash 6->6 (does NOT raise
+crashes -- passes the QA gate; the "30%" earlier was a grep artifact matching the substring "crash"), and it
+IDs scrolls hugely (games-with-an-IDed-scroll 5->21). BUT reached-Sokoban 7->2 and depth 5->4: reading
+unknown scrolls TELEPORTS / create-monsters / aggravates and DISRUPTS the run more than the scroll-ID helps,
+AND the real payoff is never reached (games-with-an-IDed-POTION 6->5 flat -- the identify-scroll item-select
+prompt is dismissed with '\r' default instead of choosing the unidentified potions). So it pays the disruption
+cost without the potion-ID benefit. Blind read-ID is the WRONG design. The correct ID engine (roadmap §2.2):
+price-ID the scroll of identify SAFELY (it is the cheapest scroll, so shop price alone usually IDs it), then
+USE identify to ID the valuable pack (potions/rings) -- no blind-read disruption. Do NOT commit blind read-ID.
 
 Veteran prep: READ-ID uncursed unknown scrolls when safe -- AA never reads a scroll at all.
 
