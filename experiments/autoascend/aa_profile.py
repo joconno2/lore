@@ -183,7 +183,7 @@ _MSGS, _TRAJ = [], []
 _max_depth = [1]
 # KB-wisdom markers (the veteran's-check, not depth): poison res + key intrinsics
 # acquired, best AC reached, when the char left DL1 (over-farming proxy).
-_ac_min = [99]; _intr = set(); _dl1exit = [0]
+_ac_min = [99]; _ac_last = [None]; _intr = set(); _dl1exit = [0]
 # TURN CAP: anti-starvation etc. make the char survive very long -> games exceed
 # the wall-clock docker timeout and write NO json (lost data). Cap turns so every
 # game ENDS and records; a capped game = "survived to the cap at DL X" (a GOOD
@@ -203,7 +203,9 @@ def _hook(a):
         if dep > _max_depth[0]: _max_depth[0] = dep
         try:
             _ac = int(bl[16])
-            if _ac < _ac_min[0]: _ac_min[0] = _ac
+            if hp > 0:            # the death-step observation resets AC to 0; only track while alive
+                _ac_last[0] = _ac
+                if _ac < _ac_min[0]: _ac_min[0] = _ac
         except Exception: pass
         if dep > 1 and _dl1exit[0] == 0: _dl1exit[0] = t
         _ml = m.lower()
@@ -214,7 +216,7 @@ def _hook(a):
         if _CAP and t > _CAP:
             raise KeyboardInterrupt("turn_cap")
         if not _TRAJ or t - _TRAJ[-1][0] >= 250:
-            _TRAJ.append((t, dep, xl, round(hp / max(1, mhp), 2), hung))
+            _TRAJ.append((t, dep, xl, round(hp / max(1, mhp), 2), hung, _ac_last[0]))
     except Exception: pass
     return r
 env.step = _hook
@@ -271,6 +273,27 @@ try:
 except Exception:
     pass
 
+# KIT SNAPSHOT at death: what is actually WORN/WIELDED. worn-vs-carried was untracked, so we could
+# not tell whether the char sits on armor it never wears -- the exact question ad-hoc stats can't answer.
+# Also list carried-but-unworn armor (a wearing bug) and each worn piece's enchantment.
+kit = {}
+try:
+    import nle.nethack as _nh
+    from autoascend.item import flatten_items as _fi2
+    ii = ag.inventory.items
+    worn = {}
+    for slot in ("suit", "cloak", "helm", "gloves", "boots", "shirt", "off_hand"):
+        it = getattr(ii, slot, None)
+        if it is not None:
+            worn[slot] = str(it)[:44]
+    mh = getattr(ii, "main_hand", None)
+    kit["worn"] = worn
+    kit["wielded"] = (str(mh)[:44] if mh is not None else None)
+    kit["unworn_armor"] = [str(it)[:44] for it in _fi2(ii)
+                           if getattr(it, "category", None) == _nh.ARMOR_CLASS and not it.equipped]
+except Exception:
+    pass
+
 fighting = any(any(v in m.lower() for v in ("hits", "bites", "you hit", "swings", "casts", "you miss"))
                for m in _MSGS[-4:])
 try: stats = s.get  # already merged stats_dict in summary
@@ -292,7 +315,7 @@ rec = {"seed": seed, "score": s.get("score"), "turns": s.get("turns"),
        "max_turns_on_position": s.get("max_turns_on_position"),
        # KB-wisdom scorecard (veteran's-check, not depth):
        "poison_res": ("poison" in _intr), "intrinsics": sorted(_intr),
-       "ac_best": (None if _ac_min[0] == 99 else _ac_min[0]),
+       "ac_best": (None if _ac_min[0] == 99 else _ac_min[0]), "ac_death": _ac_last[0], "kit": kit,
        "dl1_exit_turn": _dl1exit[0],
        "angered_peaceful": any(k in low for k in ("watch", "shopkeeper", "kops", "guard", "the peaceful", " murder")),
        "traj": _TRAJ, "end_reason": end[:120], "msgs_tail": " || ".join(_MSGS[-5:])[:250],
