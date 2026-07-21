@@ -183,7 +183,7 @@ _MSGS, _TRAJ = [], []
 _max_depth = [1]
 # KB-wisdom markers (the veteran's-check, not depth): poison res + key intrinsics
 # acquired, best AC reached, when the char left DL1 (over-farming proxy).
-_ac_min = [99]; _ac_last = [None]; _intr = set(); _dl1exit = [0]
+_ac_min = [99]; _ac_last = [None]; _intr = set(); _dl1exit = [0]; _gold = [0]
 import collections as _col
 import nle.nethack as _nhg
 _DLOG = _col.deque(maxlen=50)   # death forensics: the last ~50 turns (t,dep,hp,mhp,ac,adj_mons,action,msg)
@@ -221,6 +221,9 @@ def _hook(a):
                 if _ac < _ac_min[0]: _ac_min[0] = _ac
         except Exception: pass
         if dep > 1 and _dl1exit[0] == 0: _dl1exit[0] = t
+        try:
+            if hp > 0: _gold[0] = int(bl[13])   # blstats[13] = gold; was never captured (false 0)
+        except Exception: pass
         _ml = m.lower()
         for _ph, _in in (("feel healthy", "poison"), ("especially healthy", "poison"),
                          ("momentary chill", "fire"), ("full of hot air", "cold"),
@@ -311,6 +314,23 @@ try:
 except Exception:
     pass
 
+# PREP/RESOURCES at death: the escape/heal/offense consumables a veteran carries and uses. Untracked
+# before -> could not tell if the char dies WITH an unused healing potion / escape wand (usage bug) or
+# WITHOUT one (prep gap). Log the full non-armor inventory by category.
+inv = {}
+try:
+    import nle.nethack as _nhi
+    from autoascend.item import flatten_items as _fi3
+    _CATS = {_nhi.POTION_CLASS: "potions", _nhi.SCROLL_CLASS: "scrolls", _nhi.WAND_CLASS: "wands",
+             _nhi.RING_CLASS: "rings", _nhi.AMULET_CLASS: "amulets", _nhi.TOOL_CLASS: "tools",
+             _nhi.SPBOOK_CLASS: "spellbooks", _nhi.FOOD_CLASS: "food"}
+    for it in _fi3(ag.inventory.items):
+        c = _CATS.get(getattr(it, "category", None))
+        if c:
+            inv.setdefault(c, []).append(str(it)[:40])
+except Exception:
+    pass
+
 fighting = any(any(v in m.lower() for v in ("hits", "bites", "you hit", "swings", "casts", "you miss"))
                for m in _MSGS[-4:])
 try: stats = s.get  # already merged stats_dict in summary
@@ -328,12 +348,12 @@ rec = {"seed": seed, "score": s.get("score"), "turns": s.get("turns"),
        "did_minetown": bool(getattr(getattr(ag, "global_logic", None), "minetown_level", None)),
        "sokoban_dropped": s.get("sokoban_dropped"), "elbereth": s.get("elbereth_write"),
        "agent_panic": s.get("agent_panic"), "prayers": _PRAY["n"],
-       "key_items": sorted(set(keyitems)), "gold_last": s.get("gold_last"),
+       "key_items": sorted(set(keyitems)), "gold_last": _gold[0],
        "max_turns_on_position": s.get("max_turns_on_position"),
        # KB-wisdom scorecard (veteran's-check, not depth):
        "poison_res": ("poison" in _intr), "intrinsics": sorted(_intr),
        "ac_best": (None if _ac_min[0] == 99 else _ac_min[0]), "ac_death": _ac_last[0], "kit": kit,
-       "death_log": list(_DLOG),
+       "inv": inv, "death_log": list(_DLOG),
        "dl1_exit_turn": _dl1exit[0],
        "angered_peaceful": any(k in low for k in ("watch", "shopkeeper", "kops", "guard", "the peaceful", " murder")),
        "traj": _TRAJ, "end_reason": end[:120], "msgs_tail": " || ".join(_MSGS[-5:])[:250],
