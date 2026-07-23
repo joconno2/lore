@@ -18,7 +18,7 @@ from autoascend.glyph import G
 from autoascend import utils
 
 
-def apply(cap=450):
+def apply(cap=450, max_pace_depth=4):
     if getattr(_gl.GlobalLogic, "_lore_descent_timer", False):
         return ["descent_timer (already applied)"]
     _orig_gs = _gl.GlobalLogic.global_strategy
@@ -43,6 +43,11 @@ def apply(cap=450):
             # so a forced downstair skips it), and never descend past an untaken UPstair on this level
             # (an untaken upstair = a branch entrance the director still wants).
             if agent.global_logic.milestone in (M.FIND_SOKOBAN, M.SOLVE_SOKOBAN):
+                yield False; return
+            # confine the pace lever to SHALLOW levels. The DL1 dawdle (~1279 turns) is the starvation
+            # sink; but forcing the DL5-9 descent arrives under-leveled and kills the Sokoban-reachers (a
+            # CEILING loss -- all 7 lost it). Leave the deep Sokoban approach at careful veteran pace.
+            if int(agent.blstats.depth) > max_pace_depth:
                 yield False; return
             if _turns_here(agent) < cap:
                 yield False; return

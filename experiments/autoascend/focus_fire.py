@@ -18,8 +18,17 @@ descent_timer ALONE trades starvation for combat (net +8: combat +14, starvation
 descent hits the DL5 combat wall faster while under-leveled. Adding focus_fire CANCELS most of that combat
 cost: the combination is net -3 deaths (starvation 15->8 paired -7, combat +4), with veteran pace kept
 (dl1_exit 1279->496, -61%) and Mines preserved (38->39), depth neutral. Killing the surround down faster is
-what lets the faster-arriving char survive the combat it now reaches -- the first pairing to net-improve
-survival instead of shuffling deaths. Ship descent_timer + focus_fire together.
+what lets the faster-arriving char survive the combat it now reaches.
+
+CEILING CORRECTION 2026-07-22 (Jim: "balance toward ascension"): the net -3 was a FLOOR win that is a
+CEILING LOSS. Paired Sokoban check: the stack LOSES ALL 7 baseline Sokoban-reachers (SOKO 7->1, and 7->3
+with a depth<=4 gate) -- they die to combat at DL5-9, BEFORE Sokoban/the reflection amulet. Root: the DL1
+dawdle both wastes food AND levels the char (grinds monsters over 1279 turns); cutting it (any depth gate)
+arrives UNDER-LEVELED at DL5 and kills the deep chars. Starvation and leveling are coupled through the same
+dawdle -- descent_timer can't separate them. So do NOT ship descent_timer (ceiling-negative). focus_fire
+itself (kill-faster) is ceiling-neutral/useful and can be re-evaluated standalone. The food fix must be
+ceiling-SAFE: supply-side (eat more; the Mines dwarf-cannibalism starvation) or efficient-traversal (cut the
+35% revisit WITHOUT cutting fights), NOT forced-descent. [[lore-ceiling-not-floor]] [[lore-slowness-exploration-coupling]]
 """
 from autoascend.combat import fight_heur as _fh
 from autoascend.agent import Agent
