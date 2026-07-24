@@ -108,21 +108,10 @@ def apply(max_depth=7, hp_frac=0.7, cap=60):
         except Exception:
             pass
         try:
-            # EAT our kills before they rot (the farming-starvation cause: "starves amid its own kills").
-            # eat_corpses_from_ground moves to + eats a nearby fresh edible corpse; only when not full.
-            ate = False
-            if getattr(agent.current_level(), "corpses_to_eat", None):
-                try:
-                    ate = bool(agent.eat_corpses_from_ground(only_below_me=False))
-                except Exception:
-                    ate = False
-            if not ate:
-                agent.move(best[0], best[1])       # ONE robustness-protected step toward the XP
+            agent.move(best[0], best[1])          # ONE robustness-protected step toward the XP (fight2 kills;
+                                                  # the stack's eat_fresh/safe_eat handle the corpses)
         except Exception:
-            try:
-                agent.move(best[0], best[1])
-            except Exception:
-                pass
+            pass
 
     def patched_gs(self):
         return _orig_gs(self).preempt(self.agent, [early_game(self.agent)])
