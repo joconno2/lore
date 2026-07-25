@@ -33,7 +33,15 @@ def apply_crash_recovery(max_recover=300):
     from autoascend.agent import Agent
     from autoascend.exceptions import AgentPanic, AgentFinished
 
+    # IDEMPOTENT: aa_profile.py calls apply_crash_recovery multiple times (lines 28/51/135), the LAST of which
+    # is AFTER apply_antistuck (line 82) -- without this guard that re-wrap CLOBBERS antistuck's outer handler,
+    # so antistuck can't break the 'Monster on a next tile' cyclic-panic loop and the run dies with the char
+    # ALIVE (death forensics: 17/100 games). Applying crash_recovery once keeps antistuck the OUTERMOST handler.
+    if getattr(Agent, "_lore_crashrec", False):
+        return ["crash_recovery (already applied -- kept idempotent so antistuck stays outermost)"]
+
     orig = Agent.handle_exception
+    Agent._lore_crashrec = True
     dirs = ["n", "s", "e", "w", "ne", "nw", "se", "sw"]
 
     def _recover_move(self):
@@ -1329,3 +1337,284 @@ def apply_eat_fresh():
     _gl.GlobalLogic.global_strategy = patched_gs
     _gl.GlobalLogic._lore_eatfresh = True
     return ["eat_fresh"]
+
+
+def apply_eat_smart(radius=4):
+    """KB-correct food loop, tuned from apply_eat_fresh. eat_fresh cut starvation but fired
+    3000-15000x/game and TANKED the veteran's-check (Sokoban 4->0, Excalibur 6->2) by
+    navigating to fetch EVERY reachable corpse whenever merely not-Satiated (the normal
+    150-999 nutrition state) -- obsessive eating that derails the run. Expert behavior:
+    eat the fresh kill BELOW you promptly whenever not Satiated (cheap, NO navigation, so
+    your own kill never rots past the 50-turn window) but only NAVIGATE to fetch a distant
+    corpse when actually HUNGRY (getting low). Prevents starvation without the derailment."""
+    from autoascend import global_logic as _gl
+    from autoascend.strategy import Strategy
+    from autoascend.glyph import Hunger
+    if getattr(_gl.GlobalLogic, "_lore_eatsmart", False):
+        return ["eat_smart (already applied)"]
+    _orig_gs = _gl.GlobalLogic.global_strategy
+
+    def patched_gs(self):
+        agent = self.agent
+
+        def nearest_corpse_dist():
+            # bfs distance to the nearest reachable editable corpse (your fresh kills
+            # land adjacent, dist 1-3), or None. This is how we tell a nearby kill from
+            # a distant corpse we should NOT path across the level for.
+            try:
+                level = agent.current_level()
+                cands = []
+                for (y, x), cm in level.corpses_to_eat.items():
+                    if level.shop[y, x]:
+                        continue
+                    for mid, age in cm.items():
+                        if agent._is_corpse_editable(mid, age):
+                            cands.append((y, x))
+                            break
+                if not cands:
+                    return None
+                dis = agent.bfs()
+                ds = [dis[y, x] for (y, x) in cands if dis[y, x] != -1]
+                return min(ds) if ds else None
+            except Exception:
+                return None
+
+        def should_eat():
+            try:
+                h = int(agent.blstats.hunger_state)
+            except Exception:
+                return False
+            if h < int(Hunger.NOT_HUNGRY):   # Satiated -> stop
+                return False
+            d = nearest_corpse_dist()
+            if d is None:
+                return False
+            if h >= int(Hunger.HUNGRY):      # actually Hungry -> eat nearest at any range
+                _bump("eat_smart_hungry")
+                return True
+            # merely not-Satiated -> only eat a NEARBY corpse (your fresh kill), never
+            # path across the level for distant corpses (that's what derailed eat_fresh).
+            near = d <= radius
+            if near:
+                _bump("eat_smart_kill")
+            return near
+
+        eat = Strategy(lambda: agent.eat_corpses_from_ground(only_below_me=False).strategy()) \
+            .condition(should_eat)
+        return _orig_gs(self).preempt(agent, [eat])
+
+    _gl.GlobalLogic.global_strategy = patched_gs
+    _gl.GlobalLogic._lore_eatsmart = True
+    return ["eat_smart"]
+
+
+def apply_wear_body_upgrade():
+    """Foundations AC fix. The now-fed char dies to TRIVIAL monsters at AC 0 (measured:
+    8/15 combat deaths at AC 0, killed by fox/jackal/little dog). AA wears its best armor
+    but only UNCURSED/BLESSED (get_best_armorset allow_unknown_status=False), so a found
+    dwarvish mithril-coat (AC 6, dropped by Mines dwarves -- the biggest early AC jump for
+    a dwarf) stays UNWORN until BUC-identified at an altar it may never reach. KB: just
+    wear a found body-armor upgrade -- body armor has no trap items (unlike a helm of
+    opposite alignment), and even a cursed mithril-coat is a big AC win you keep. Allow
+    unknown-BUC for the SUIT slot ONLY (all other slots stay BUC-safe), and only when it is
+    a real AC upgrade over the known-safe best."""
+    from autoascend.item import inventory as _inv
+    from autoascend import objects as O
+    Inv = _inv.Inventory
+    if getattr(Inv, "_lore_wearbody", False):
+        return ["wear_body_upgrade (already applied)"]
+    _orig = Inv.get_best_armorset
+
+    def patched(self, items=None, *, return_ac=False, allow_unknown_status=False):
+        known_items, known_ac = _orig(self, items, return_ac=True,
+                                      allow_unknown_status=allow_unknown_status)
+        try:
+            unk_items, unk_ac = _orig(self, items, return_ac=True, allow_unknown_status=True)
+            s = O.ARM_SUIT
+            # take the unknown-allowed pick for the SUIT slot only if it is a real upgrade
+            # (lower AC = better). Other slots keep the BUC-safe choice -> no helm trap.
+            if unk_ac[s] is not None and (known_ac[s] is None or unk_ac[s] < known_ac[s]):
+                known_items[s] = unk_items[s]
+                known_ac[s] = unk_ac[s]
+                _bump("wear_body_upgrade")
+        except Exception:
+            pass
+        if return_ac:
+            return known_items, known_ac
+        return known_items
+
+    Inv.get_best_armorset = patched
+    Inv._lore_wearbody = True
+    return ["wear_body_upgrade (suit-slot unknown-BUC)"]
+
+
+def apply_noop_preempt():
+    """DIAGNOSTIC (not a real lever): wrap global_strategy with a preempt that does NOTHING
+    (always yields False), exactly like apply_eat_fresh/apply_eat_smart wrap it, but with no
+    eating. If this ALONE tanks reached-Sokoban toward 0 (like both eat levers do at n=24),
+    the derailment is a STRUCTURAL bug in wrapping global_strategy with .preempt(), not the
+    eating logic. If Sokoban stays ~native, the eating is the cause. Decisive test."""
+    from autoascend import global_logic as _gl
+    from autoascend.strategy import Strategy
+    if getattr(_gl.GlobalLogic, "_lore_noop", False):
+        return ["noop_preempt (already applied)"]
+    _orig_gs = _gl.GlobalLogic.global_strategy
+
+    def patched_gs(self):
+        agent = self.agent
+
+        def _never():
+            yield False
+
+        noop = Strategy(_never)
+        return _orig_gs(self).preempt(agent, [noop])
+
+    _gl.GlobalLogic.global_strategy = patched_gs
+    _gl.GlobalLogic._lore_noop = True
+    return ["noop_preempt (diagnostic)"]
+
+
+def apply_sokoban_first():
+    """Into-Sokoban-strong lever (proven-motivated). AA's Milestone order is
+    Mines(2)->Minetown(3)->SOKOBAN(4), so the now-FED char (eat fix) bogs in the Mines and
+    dies to combat before the Sokoban milestone -- reached-Sokoban 5->0-1 under any food
+    fix, and it is NOT eating diversion (radius=1 and no-op-wrap A/Bs proved that). Do
+    SOKOBAN FIRST: a safe deterministic branch with a top prize (bag of holding / amulet of
+    reflection), done early with a fed char = a strong entry, and it sidesteps the Mines
+    combat that is killing the fed char.
+
+    Reorder the milestone PROGRESSION via a property that remaps '+1' advancement, WITHOUT
+    editing AA's frozen source (verified: all gates are name-based, nothing keys on absolute
+    milestone values, so the shared source and the concurrent agent are untouched)."""
+    from autoascend.global_logic import GlobalLogic, Milestone as M
+    if getattr(GlobalLogic, "_lore_sokofirst", False):
+        return ["sokoban_first (already applied)"]
+    NEXT = {
+        M.BE_ON_FIRST_LEVEL: M.FIND_SOKOBAN,
+        M.FIND_SOKOBAN: M.SOLVE_SOKOBAN,
+        M.SOLVE_SOKOBAN: M.FIND_GNOMISH_MINES,
+        M.FIND_GNOMISH_MINES: M.FIND_MINETOWN,
+        M.FIND_MINETOWN: M.FIND_MINES_END,
+        M.FIND_MINES_END: M.GO_DOWN,
+    }
+
+    def _get(self):
+        return self.__dict__.get("_lore_ms", M(1))
+
+    def _set(self, value):
+        cur = self.__dict__.get("_lore_ms")
+        try:
+            naive = M(int(cur) + 1) if cur is not None else None
+        except Exception:
+            naive = None
+        # a '+1' advancement from cur -> remap to the Sokoban-first successor
+        if cur is not None and value == naive and cur in NEXT:
+            self.__dict__["_lore_ms"] = NEXT[cur]
+            _bump("sokoban_first_advance")
+        else:
+            self.__dict__["_lore_ms"] = value
+
+    GlobalLogic.milestone = property(_get, _set)
+    GlobalLogic._lore_sokofirst = True
+    return ["sokoban_first (milestone remap)"]
+
+
+def apply_elbereth_emergency():
+    """Combat-survival fix (the confirmed frontier: fed char dies to trivial monsters at low
+    HP/AC). AA's emergency_strategy has the ELBERETH low-HP escape COMMENTED OUT (agent.py:
+    1451-1459), so a low-HP char with no healing potion and prayer on cooldown -- the common
+    early case -- has NO escape and just dies. Elbereth engraved in the dust (free, instant)
+    scares off almost every early monster (fox/jackal/gnome/...) -- THE classic KB survival
+    tool. Re-enable it: at low HP, engrave 'Elbereth' (before burning prayer) and turtle
+    briefly to regen, breaking out if the engraving is scuffed (attacked by an ignorer) or
+    HP recovers. Replaces emergency_strategy with the original logic + Elbereth restored."""
+    from autoascend.agent import Agent
+    from autoascend.strategy import Strategy
+    from autoascend.glyph import Hunger
+    import autoascend.agent as _ag
+    import nle.nethack as nh
+    flatten_items = _ag.flatten_items
+    if getattr(Agent, "_lore_elbemerg", False):
+        return ["elbereth_emergency (already applied)"]
+
+    def _eng(self):
+        return (self.inventory.engraving_below_me or "").lower()
+
+    @Strategy.wrap
+    def emergency_strategy(self):
+        bl = self.blstats
+        low_hp = bl.hitpoints < 1 / 3 * bl.max_hitpoints or bl.hitpoints < 8
+        # 1) heal potion (original)
+        heal = [it for it in flatten_items(self.inventory.items) if it.is_unambiguous()
+                and it.category == nh.POTION_CLASS
+                and it.object.name in ['healing', 'extra healing', 'full healing']]
+        if low_hp and heal:
+            yield True
+            self.inventory.quaff(heal[0])
+            return
+        # 2) ELBERETH (re-enabled) -- free instant escape, before spending prayer
+        try:
+            if low_hp and _eng(self) != 'elbereth' and self.can_engrave():
+                yield True
+                _bump("elbereth_emergency")
+                self.engrave("Elbereth")
+                for _ in range(6):
+                    if _eng(self) != 'elbereth':
+                        break
+                    if self.blstats.hitpoints >= self.blstats.max_hitpoints:
+                        break
+                    self.direction('.')
+                return
+        except Exception:
+            pass
+        # 3) fruit juice for fainting (original)
+        juice = [it for it in flatten_items(self.inventory.items) if it.is_unambiguous()
+                 and it.category == nh.POTION_CLASS and it.object.name in ['fruit juice']]
+        if juice and bl.hunger_state >= Hunger.FAINTING:
+            yield True
+            self.inventory.quaff(juice[0])
+            return
+        # 4) prayer (original)
+        if ((self.is_safe_to_pray(500) and
+             (bl.hitpoints < 1 / (5 if bl.experience_level < 6 else 6) * bl.max_hitpoints
+              or bl.hitpoints < 6))
+                or (self.is_safe_to_pray(400) and bl.hunger_state >= Hunger.FAINTING)):
+            yield True
+            self.pray()
+            return
+        yield False
+
+    Agent.emergency_strategy = emergency_strategy
+    Agent._lore_elbemerg = True
+    return ["elbereth_emergency"]
+
+
+def apply_combat_hp_discipline(crit_frac=0.30, crit_abs=8, boost=60):
+    """THE combat-wall fix, in-flow (not a preempt -- preempts hurt progression). AA's fight
+    heuristic already CAN Elbereth (fight_heur.elbereth_action, HP<30) but the option's
+    priority (~+5) usually loses to melee (fight_heur.py:225/244), so at low HP AA keeps
+    attacking a 'killable' monster and dies at ~1 HP if it doesn't kill first -- the observed
+    'dies to a fox at 1 HP even holding Excalibur'. When HP is CRITICALLY low, boost the
+    Elbereth/disengage priority so it BEATS melee: the char engraves + waits (regens) instead
+    of trading to death. A veteran disengages when low; this makes AA do the same, in its own
+    combat decision, using its own Elbereth mechanism."""
+    from autoascend.combat import fight_heur as _fh
+    if getattr(_fh, "_lore_hpdisc", False):
+        return ["combat_hp_discipline (already applied)"]
+    _orig_elb = _fh.elbereth_action
+
+    def elbereth_action(agent, monsters):
+        res = _orig_elb(agent, monsters)
+        try:
+            bl = agent.blstats
+            if res and bl.hitpoints < max(crit_abs, crit_frac * bl.max_hitpoints):
+                pri, act = res[0]
+                _bump("hp_discipline_boost")
+                return [(pri + boost, act)]
+        except Exception:
+            pass
+        return res
+
+    _fh.elbereth_action = elbereth_action
+    _fh._lore_hpdisc = True
+    return ["combat_hp_discipline (crit_frac=%.2f, boost=%d)" % (crit_frac, boost)]

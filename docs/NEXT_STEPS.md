@@ -1,52 +1,36 @@
-# LORE next steps — from 100-game death forensics (2026-07-24)
+# LORE next steps — CORRECTED from full-stack death forensics (2026-07-24)
 
-Source: `experiments/autoascend/death_log.py` over 100 real Val-Dwa games on the full committed stack
-(food_planner + corridor_fight + wear_safe). Breakdown: STUCK-alive 44%, combat 35%, starvation 19%,
-petrification 2%. Work in priority order. Each item: build → paired A/B on trx → commit if it holds the
-ceiling, else document as a dead-end.
+Source: `experiments/autoascend/death_log.py` (now fixed to apply the full env-flag stack, forcing Val-Dwa),
+100 real games on the committed stack. **This supersedes the earlier "44% freeze-loop" list, which was an
+instrument artifact** — death_log had been building the env directly and never running `aa_profile`, so it
+silently dropped crash_recovery / antistuck / unstick_dl1 / eat_fresh. On the real stack stuck-alive is ~0.
+
+CORRECT breakdown (100 games): **combat 77% | starvation 15% | cyclic-crash 7% | petrification 1%**;
+median DL 5, DL8+ 33/100, median XL 7, median 8,712 turns.
 
 ## Priority order
 
-1. **Freeze-loop / STUCK-alive (44%, BUG, highest impact).** The agent locks into a menu/extended-command
-   cycle (`EXTCMD(#) → THROW → EAT → #terrain → LOOK → WHATIS → MOVEFAR → SPACE …`) at full HP with the
-   **game-turn clock frozen** (e.g. stuck at turn 6319) and burns the step budget without dying. Fix: detect a
-   frozen game-turn with repeated non-advancing actions and force a real turn-advancing action.
+1. **Combat (77%, THE wall).** The dominant death by far. Gear is fine (AC ≥ veteran, Excalibur by DL8, shield
+   100% — [[lore-combat-attrition-wall]]), so this is execution / being out-matched / out-numbered at the depth
+   the char now reaches (median DL5-6). corridor_fight (committed) addresses part; needs per-death forensics on
+   the real stack to find the sub-causes (what monsters, HP trajectory, surrounded vs burst).
 
-2. **ANTISTUCK misses the freeze-loop (BUG, root of #1).** `LORE_ANTISTUCK` keys on position not changing, but
-   in the freeze-loop **no game-turn passes**, so it never fires. Extend the stuck detector to trigger on a
-   frozen game-turn (blstats.time not advancing across N agent actions), not just frozen position. #1 and #2
-   are the same fix.
+2. **Starvation (15%).** Tied to the dawdle / food economy (the char reaches median DL5 in ~8-9k turns).
+   food_planner + eat_fresh fixed the eating; residual is supply/pace. Lower priority than combat now.
 
-3. **Angered shopkeepers (BUG).** Named killers Wonotobo / Tirebolu / Sarangan / Aksaray are shopkeepers
-   zapping wands. The char angers the shopkeeper (theft/displacement/attack) and dies to it. Fix: don't take
-   the shop-angering action; treat the shopkeeper as peaceful/avoid.
+3. **Cyclic-crash residual (7%).** `Cyclic Panic: Monster on a next tile when moving` — `move()` (agent.py:862)
+   raises AgentPanic when a monster steps onto a planned tile instead of attacking it; crash_recovery+antistuck
+   recover MOST but ~7% still slip through. Fix: when the blocker is an adjacent hostile, melee it (bumping a
+   monster IS an attack in NetHack) rather than panic-looping.
 
-4. **Slow-engrave-while-attacked (BUG).** The char commits to a multi-turn Elbereth engrave (one letter/turn)
-   while under active attack — dies mid-engrave (seed 42: HP 6→0 while Wonotobo zaps striking). Fix: don't
-   start/continue a multi-turn engrave when a monster is actively attacking (esp. one Elbereth won't deter).
+4. **Petrification (1%, rare).** Cockatrice past the guard; small.
 
-5. **Gross over-exploration / dawdle (play-quality, high impact).** Median 9,170 turns to reach only DL3/XL5.
-   The engine behind starvation and non-progression. (Note: prior pacing rewrites all stalled/regressed —
-   [[lore-slowness-exploration-coupling]] — so approach carefully; fixing #1 may recover much of this.)
+## Superseded / corrected
+- `stuck_breaker.py` (was committed 83f77a6) — built to fix the PHANTOM 44% freeze-loop; stuck-alive is ~0 on
+  the real stack and it was never wired into the eval stack. Do NOT add it. Kept as a documented artifact.
+- crash_recovery idempotency guard (lore_patches) — correct hygiene (keeps antistuck outermost) but a WASH in
+  practice (order_test: median depth 5=5, cyclic crashes 0 both ways).
 
-6. **Never uses consumables (play-quality / bug).** Runs end 94% unused scrolls, 85% unused potions, 62%
-   unused wands — no ID, no enchant, no escape items. Fix: read-ID / use safe consumables in safe windows.
-
-7. **Starvation (19%, downstream of #5).** Fainting on DL1-2 after dawdling. food_planner fixed the
-   starve-with-food subset; residual is the dawdle-driven supply problem (tied to #1/#5).
-
-8. **No body armor at end (52%, acquisition gap).** Half end with an empty suit slot; those that get armor are
-   AC-fine. Acquisition/exploration-gated, not a wearing bug.
-
-9. **Excalibur timing (minor).** Arrives ~2-3 DLs late; resists the seek-harder lever (excalibur_seek
-   rejected). Low priority.
-
-10. **Petrification (2%, rare deep tail).** Cockatrice at DL11 past the no-melee-petrifier guard.
-
-## Status log
-- [~] 1/2 freeze-loop — PARTIAL. stuck_breaker (Agent.step frozen-turn detector, force turn-advance at
-  threshold 80) committed: STUCK 44%->39%, median XL 5->6, ceiling held (DL8+ 11=11). Only catches LONG
-  freezes; a step-count threshold below 80 misfires on legit sequences (35 catastrophic, DL8+ ->1). The
-  residual ~39% needs a STRATEGY-LEVEL fix (identify the looping exploration/info-command strategy). Next: on
-  #1, find the culprit strategy; or move to #3.
-- committed foundations today: food_planner (f19e36b), corridor_fight (9a024cb), wear_safe (8952e45)
+## Committed foundations (real, measured on the aa_profile stack)
+- food_planner (f19e36b), corridor_fight (9a024cb), wear_safe (8952e45) — compound: DL8+ 3→7, median depth +1,
+  score +39%, starvation 9→2 vs pre-today baseline.

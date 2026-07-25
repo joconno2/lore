@@ -1,4 +1,12 @@
-"""FREEZE-LOOP BREAKER (2026-07-24, death-forensics issue #1/#2, the 44% STUCK-alive outcome). 100-game
+"""SUPERSEDED / PHANTOM FIX (2026-07-24) -- do NOT add to the stack. The "44% STUCK-alive freeze-loop" this was
+built for was an INSTRUMENT BUG: death_log.py built the env directly and never ran aa_profile, so it dropped the
+env-flag levers (crash_recovery/antistuck/unstick/eat_fresh). On the REAL committed stack (all levers applied)
+stuck-alive is ~0 -- corrected 100-game forensic: combat 77% / starvation 15% / cyclic-crash 7% / petrif 1%,
+median DL5, DL8+ 33%, XL7. This file was never wired into the eval stack. Kept as a documented artifact; the
+"STUCK 44->39" A/B in the notes below is meaningless (measured on the crippled instrument). See memory
+[[lore-freeze-loop-top-issue]] (corrected) and docs/NEXT_STEPS.md.
+
+FREEZE-LOOP BREAKER (2026-07-24, death-forensics issue #1/#2, the 44% STUCK-alive outcome). 100-game
 step-logging showed the #1 outcome (44%) is the agent locking into a menu/info-command loop (EXTCMD/#terrain/
 LOOK/WHATIS/MOVEFAR/SPACE...) at full HP with the GAME-TURN CLOCK FROZEN, burning the step budget without ever
 dying. apply_antistuck can't catch it: it only reacts to AgentPanics, and this loop raises none -- AA just
