@@ -32,7 +32,7 @@ def _xl_target(depth):
     return min(3 + int(1.4 * max(0, depth - 1)), 12)
 
 
-def apply(max_depth=7, hp_frac=0.7, cap=60):
+def apply(max_depth=4, hp_frac=0.7, cap=30):
     if getattr(_gl.GlobalLogic, "_lore_earlygame", False):
         return ["early_game (already applied)"]
     _orig_gs = _gl.GlobalLogic.global_strategy
