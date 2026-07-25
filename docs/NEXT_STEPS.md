@@ -1,3 +1,9 @@
+# MANDATE (Jim, 2026-07-24): COMMIT TO THE REWRITE
+
+Do NOT avoid a rewrite for any reason. Do NOT probe/ask Jim. Revert freely if it breaks (no big deal). No scope
+is too large. Keep pushing. Rewrite AA's fight2 / nav decision CORE (symbolic) -- not another preempt on top.
+See memory lore-mandate-rewrite. This governs every item below.
+
 # LORE next steps — CORRECTED from full-stack death forensics (2026-07-24)
 
 Source: `experiments/autoascend/death_log.py` (now fixed to apply the full env-flag stack, forcing Val-Dwa),
