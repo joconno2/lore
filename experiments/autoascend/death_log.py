@@ -116,5 +116,5 @@ for m in reversed(MSGS):
 
 json.dump(dict(seed=seed, death_cat=cat, killer=killer[:80], death_msgs=MSGS[-6:],
                max_depth=s.get("level_num"), turns=s.get("turns"),
-               final=SNAP, last_steps=BUF), open(OUT,"w"), default=str)
+               final=SNAP, last_steps=BUF, counters=dict(lore_patches.COUNTERS)), open(OUT,"w"), default=str)
 print("DONE")

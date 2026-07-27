@@ -14,6 +14,25 @@ silently dropped crash_recovery / antistuck / unstick_dl1 / eat_fresh. On the re
 CORRECT breakdown (100 games): **combat 77% | starvation 15% | cyclic-crash 7% | petrification 1%**;
 median DL 5, DL8+ 33/100, median XL 7, median 8,712 turns.
 
+
+## STRENGTH-LEVER MAP (2026-07-24, after fight2 rewrite proved not-the-lever)
+
+Combat (77% of deaths) is a STRENGTH problem, not tactics. Status of each strength lever:
+- WANDS: already handled -- AA runs wand_engrave_identify (inventory:829) and fight2 zaps ID'd ray attack
+  wands (is_offensive_usable_wand). 62% unused = non-attack / not-yet-ID'd wands. NOT a lever.
+- EXCALIBUR: excalibur_route committed (~42%); excalibur_seek (earlier dip) REJECTED (ceiling-neg). Timing gap
+  resists levers.
+- AC / ENCHANT: the real gap (median AC 2 vs veteran -3..-5). Needs the IDENTIFY ENGINE -- read_scrolls.py has
+  the safe enchant-read half built but it is INERT (0 fires) because AA never IDENTIFIES an enchant scroll.
+- IDENTIFY ENGINE (the next build): price-ID the scroll of identify (in-shop only, ~25% reach Minetown) ->
+  read it -> at "what to identify?" SELECT the unidentified valuables (the shelved blind-read botched this
+  prompt) -> then read_scrolls enchants the gear. LARGE + shop-gated + fiddly prompt-handling; modest reach.
+- LEVELING: XL7 at DL6 (veteran XL10-14). All XP levers previously failed (seek_xp catastrophic).
+
+CONCLUSION: fight2/tactics = closed dead-end. Strength levers are mostly tried/gated; the identify engine is
+the one substantive untried build, but shop-gated (~25%) with fiddly prompt-handling. This is the greenfield
+ID/economy layer (docs/GREENFIELD_DESIGN_BRIEF, roadmap 2.2).
+
 ## Priority order
 
 1. **Combat (77%, THE wall).** The dominant death by far. Gear is fine (AC ≥ veteran, Excalibur by DL8, shield

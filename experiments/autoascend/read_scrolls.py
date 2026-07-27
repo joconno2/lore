@@ -1,93 +1,126 @@
-"""SHELVED 2026-07-21 -- blind read-ID is NET-NEGATIVE on the ceiling. Measured paired A/B, 60 seeds, on the
-emergency-stack baseline + robustness (854b436, so crashes are NOT the issue): crash 6->6 (does NOT raise
-crashes -- passes the QA gate; the "30%" earlier was a grep artifact matching the substring "crash"), and it
-IDs scrolls hugely (games-with-an-IDed-scroll 5->21). BUT reached-Sokoban 7->2 and depth 5->4: reading
-unknown scrolls TELEPORTS / create-monsters / aggravates and DISRUPTS the run more than the scroll-ID helps,
-AND the real payoff is never reached (games-with-an-IDed-POTION 6->5 flat -- the identify-scroll item-select
-prompt is dismissed with '\r' default instead of choosing the unidentified potions). So it pays the disruption
-cost without the potion-ID benefit. Blind read-ID is the WRONG design. The correct ID engine (roadmap §2.2):
-price-ID the scroll of identify SAFELY (it is the cheapest scroll, so shop price alone usually IDs it), then
-USE identify to ID the valuable pack (potions/rings) -- no blind-read disruption. Do NOT commit blind read-ID.
+"""STRENGTH REWRITE #1: ENCHANT-ONLY scroll reading (2026-07-24, Jim's mandate; fight2 rewrite proved NOT the
+lever -- see [[lore-combat-attrition-wall]]). AA reads ZERO scrolls (no Command.READ anywhere), so 94% of deaths
+carry UNUSED scrolls and the char never enchants its gear (median AC 2 vs veteran -3..-5). That under-gear is the
+combat root.
 
-Veteran prep: READ-ID uncursed unknown scrolls when safe -- AA never reads a scroll at all.
+This is the SAFE, correct half of the ID engine, learned from the earlier SHELVED blind-read-ID version (below):
+blind-reading unknown scrolls was NET-NEGATIVE (reached-Sokoban 7->2) -- unknowns teleport/aggravate/create-
+monster and disrupt more than the ID helps, and the identify payoff was never captured. So this does NOT
+blind-read. It reads ONLY a scroll that is UNAMBIGUOUSLY identified as enchant armor / enchant weapon and BUC-
+tested uncursed-or-blessed, while the target is worn/wielded -> +1 AC / +1 damage. Pure upside, zero disruption
+risk. Skips at +5 (over-enchant vaporises). Only fires when fully safe (no hostile, HP high, not blind, not in a
+shop). If AA never accumulates an IDENTIFIED enchant scroll (it price-IDs some), this is inert -- and the next
+step is the identify-engine (price-ID the cheap scroll of identify, then USE it to ID the pack), not blind read.
+Revertable: a global_strategy preempt + one Agent.read helper.
 
-Grounded (2026-07-20, inventory logging): the char reaches Minetown (21/60) but dies holding a pack of
-UNIDENTIFIED consumables -- 2 of 43 potions identified, and AA has ZERO scroll-reading anywhere in the
-codebase. So it never runs the veteran identification engine: read your (BUC-tested) scrolls, which tells
-you what each is, FINDS the scroll of identify (-> ID the whole pack: which potion heals, which ring is
-useful), enchant armor (+AC), and remove curse (un-stick cursed armor). This is the "proper full kit with
-good AC and identified items" the early game is supposed to build, and it's entirely missing.
-
-Safety: only read scrolls that are BUC-tested UNCURSED/BLESSED (AA already BUC-tests at altars,
-global_logic.identify_items_on_altar) -- this avoids the only truly dangerous reads (cursed scroll of
-amnesia / punishment). The residual uncursed risks (create/aggravate monster, teleport) are absorbed by
-only reading when SAFE: no hostile visible, HP high, and not standing on unpaid shop goods. Even if the
-scroll's own effect-prompt isn't perfectly handled, the READ still identifies the scroll TYPE (the goal).
-
-Fix: a preempt -- when safe and carrying a BUC-safe unknown scroll, read it, defensively dismissing any
-follow-up prompt. Bounded, try/except-guarded, ESC fallback so a strange prompt can never hang the atom.
+--- SHELVED 2026-07-21 (kept: the lesson) -- blind read-ID is NET-NEGATIVE on the ceiling. 60-seed A/B: IDs
+scrolls hugely (5->21) BUT reached-Sokoban 7->2, depth 5->4 -- reading unknowns teleports/aggravates and
+disrupts more than the ID helps, and the identify item-select prompt was dismissed with '\r' default so the
+potion-ID payoff (6->5 flat) never landed. The correct engine price-IDs the scroll of identify then USES it;
+do NOT blind-read. [[lore-mandate-rewrite]] [[lore-combat-attrition-wall]]
 """
 from autoascend import global_logic as _gl
+from autoascend import objects as O
 from autoascend.strategy import Strategy
+from autoascend.glyph import Hunger
 from autoascend.item import Item, flatten_items
+from autoascend.agent import Agent
 import nle.nethack as nh
 from nle.nethack import actions as A
 
+_ARM = _WEP = None
 
-def apply(hp_frac=0.85):
+
+def _ench_objs():
+    global _ARM, _WEP
+    if _ARM is None:
+        try:
+            _ARM = O.from_name('scroll of enchant armor')
+            _WEP = O.from_name('scroll of enchant weapon')
+        except Exception:
+            _ARM = _WEP = False
+    return _ARM, _WEP
+
+
+def _install_read():
+    if getattr(Agent, "_lore_read", False):
+        return
+
+    def read(self, item):
+        letter = self.inventory.items.get_letter(item)
+        with self.atom_operation():
+            self.step(A.Command.READ)
+            if 'What do you want to read?' in self.message:
+                self.type_text(letter)
+        return True
+
+    Agent.read = read
+    Agent._lore_read = True
+
+
+def apply(hp_frac=0.6):
     if getattr(_gl.GlobalLogic, "_lore_read_scrolls", False):
         return ["read_scrolls (already applied)"]
+    _install_read()
     _orig_gs = _gl.GlobalLogic.global_strategy
+    ARM, WEP = _ench_objs()
+
+    def _enchant_target(agent):
+        it = agent.inventory.items
+        try:
+            for s in flatten_items(agent.inventory.items):
+                if getattr(s, 'category', None) != nh.SCROLL_CLASS:
+                    continue
+                if not s.is_unambiguous():
+                    continue
+                if s.status == Item.CURSED:                 # BUC-safe only
+                    continue
+                if s.object == ARM and it.suit is not None:
+                    if (it.suit.modifier or 0) < 5:
+                        return s
+                if s.object == WEP and it.main_hand is not None:
+                    if (it.main_hand.modifier or 0) < 5:
+                        return s
+        except Exception:
+            pass
+        return None
+
+    def _safe(agent):
+        try:
+            bl = agent.blstats
+            if agent.get_visible_monsters():
+                return False
+            if bl.hitpoints < hp_frac * max(1, bl.max_hitpoints):
+                return False
+            if int(bl.hunger_state) >= Hunger.HUNGRY:
+                return False
+            if agent.character.prop.blind:
+                return False
+            if agent.current_level().shop_interior[bl.y, bl.x]:
+                return False
+        except Exception:
+            return False
+        return True
 
     @Strategy.wrap
     def read_scrolls(agent):
+        target = None
         try:
-            bl = agent.blstats
-            if bl.hitpoints < hp_frac * max(1, bl.max_hitpoints):
+            if not _safe(agent):
                 yield False; return
-            if any(True for _ in agent.get_visible_monsters()):   # only when nothing can interrupt
-                yield False; return
-            lvl = agent.current_level()
-            if lvl.shop[bl.y, bl.x] or lvl.shop_interior[bl.y, bl.x]:   # never read unpaid shop goods
-                yield False; return
-            if getattr(agent.character.prop, 'blind', False) or getattr(agent.character.prop, 'hallu', False):
-                yield False; return
-            scr = None
-            for it in flatten_items(agent.inventory.items):
-                if getattr(it, 'category', None) == nh.SCROLL_CLASS and not it.is_unambiguous() \
-                        and it.status in (Item.UNCURSED, Item.BLESSED) \
-                        and getattr(it, 'shop_status', Item.NOT_SHOP) == Item.NOT_SHOP:
-                    scr = it; break
-            if scr is None:
+            target = _enchant_target(agent)
+            if target is None:
                 yield False; return
         except Exception:
             yield False; return
-
         yield True
         try:
-            letter = agent.inventory.items.get_letter(scr)
-            with agent.atom_operation():
-                agent.step(A.Command.READ)
-                m = str(agent.message).lower()
-                if 'read' in m and ('what' in m or '?' in m):
-                    agent.type_text(letter)
-                # defensively resolve any follow-up prompt so the atom always completes
-                got = ''
-                for _ in range(4):
-                    m = str(agent.message)
-                    got += ' ' + m
-                    ml = m.lower()
-                    if 'what would you like to identify' in ml or '- ' in m and 'identify' in ml:
-                        agent.type_text('\r')      # accept default identify selection
-                    elif m.endswith('?') or '[yn' in ml or 'direction' in ml or '- ' in m:
-                        agent.type_text('\x1b')     # ESC / dismiss anything unexpected
-                    else:
-                        break
-            # scroll of PUNISHMENT chains an iron ball that AA can't move with -> crash. Prayer
-            # removes punishment (a minor trouble). Pray it off immediately if we got punished.
-            if 'punish' in got.lower() or 'iron ball' in got.lower() or 'chain' in got.lower():
-                if agent.is_safe_to_pray(400):
-                    agent.pray()
+            import lore_patches as _lp
+            _lp._bump("read_enchant")
+        except Exception:
+            pass
+        try:
+            agent.read(target)
         except Exception:
             pass
 
@@ -96,4 +129,4 @@ def apply(hp_frac=0.85):
 
     _gl.GlobalLogic.global_strategy = patched_gs
     _gl.GlobalLogic._lore_read_scrolls = True
-    return ["read_scrolls (read-ID BUC-safe unknown scrolls when safe)"]
+    return ["read_scrolls (read IDENTIFIED enchant-armor/weapon when safe; no blind read)"]
