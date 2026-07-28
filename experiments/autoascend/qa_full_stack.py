@@ -20,6 +20,8 @@ _STANDALONES_APPLY = [
     "no_unknown_cloak", "wear_now", "grab_mithril", "soko_no_dig", "soko_clear_monsters",
     "swarm_chokepoint", "excalibur_route", "emergency_pray", "low_hp_emergency", "food_planner",
     "descent_timer", "focus_fire", "corridor_fight", "wear_safe",
+    "wear_loop_fix", "enhance_unstick", "move_poly_tolerant",   # QA-pass frozen-turn hang fixes (2026-07-24)
+    "poly_wait_priority",   # werejackal fight/eat thrash -> wait out polymorph
 ]
 # lore_patches env-flag levers, in order; apply_antistuck LAST so it is the OUTERMOST handle_exception.
 _LORE_PATCHES = [
