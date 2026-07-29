@@ -16,12 +16,26 @@ play: you don't walk around a bee stinging you, you kill it. Verify with the pin
 [[lore-qa-harness-and-hangs]] [[aa-crash-fixes]]
 """
 import re
+import nle.nethack as nh
 from autoascend.agent import Agent
 from autoascend.exceptions import AgentPanic
-from autoascend.glyph import G
+from autoascend.glyph import G, MON
 from autoascend import utils
 
 _PAT = re.compile(r'Monster on a next tile when moving: \((\d+),\s*(\d+)\)')
+# NEVER bump-attack these: floating eye (gaze paralysis), cockatrice/chickatrice (petrification).
+# Meleeing them to "clear the path" is how the char dies -- re-raise the panic so AA routes around instead.
+_NO_MELEE = ('floating eye', 'cockatrice', 'chickatrice')
+
+
+def _is_no_melee(glyph):
+    try:
+        if not nh.glyph_is_monster(int(glyph)):
+            return False
+        name = (MON.permonst(int(glyph)).mname or "").lower()
+        return any(p in name for p in _NO_MELEE)
+    except Exception:
+        return False
 
 
 def apply():
@@ -45,7 +59,7 @@ def apply():
                 is_mon = self.glyphs[ey, ex] in G.MONS or self.glyphs[ey, ex] in G.INVISIBLE_MON
             except Exception:
                 raise e
-            if hostile and adj and is_mon:
+            if hostile and adj and is_mon and not _is_no_melee(self.glyphs[ey, ex]):
                 try:
                     import lore_patches as _lp
                     _lp._bump("move_attack_blocker")

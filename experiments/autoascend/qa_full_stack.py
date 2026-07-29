@@ -14,7 +14,7 @@ import os
 # the committed stack, in order. (module_name, apply_callable_name_or_None-for-plain-.apply())
 _STANDALONES_LOOP = [
     "monster_avoid", "safe_eat", "no_kick_shop", "threat_combat", "shop_engrave_guard",
-    "excalibur_fix", "no_melee_petrifiers", "hp_discipline",
+    "excalibur_fix", "no_melee_petrifiers", "no_melee_eyes", "hp_discipline",
 ]
 _STANDALONES_APPLY = [
     "no_unknown_cloak", "wear_now", "grab_mithril", "soko_no_dig", "soko_clear_monsters",
