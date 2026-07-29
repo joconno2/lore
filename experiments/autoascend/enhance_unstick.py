@@ -33,6 +33,27 @@ def apply(max_upgrades=16, max_type_pages=8):
         return ["enhance_unstick (already applied)"]
 
     def parse_enhance_view(self):
+        # SAME-TURN SPAM GUARD (2026-07-29): fight2 (agent.py:1135) calls parse_enhance_view on every entry.
+        # When fight2 is caught in a preempt thrash -- fight2 <-> eat_corpses ping-ponging on an
+        # unreachable/fleeing monster, with OR without polymorph -- it re-enters every few steps and the
+        # step(ENHANCE) + SPACE-paging of the "Current skills:" popup freezes the game-turn. That is the 38/99
+        # frozen-loop (ENHANCE=38, SPACE=99) the pinned-seed QA baseline exposed (seeds 4,7). poly_wait_priority
+        # only covers the polymorph trigger. Here we bound it at the source: the enhance screen never changes
+        # within a single game-turn, so if we already opened it this turn, skip -- which lets fight2 fall through
+        # to its actual fight logic and advance the turn instead of paging the popup forever.
+        try:
+            t = int(self.agent.blstats.time)
+        except Exception:
+            t = None
+        if t is not None:
+            if t == getattr(self, "_lore_enh_turn", None):
+                self._lore_enh_n = getattr(self, "_lore_enh_n", 0) + 1
+            else:
+                self._lore_enh_turn = t
+                self._lore_enh_n = 0
+            if self._lore_enh_n >= 2:
+                _bump("enhance_same_turn_skip")
+                return
         with self.agent.atom_operation():
             self.agent.step(A.Command.ENHANCE)
             self._parse_enhance_view()

@@ -22,6 +22,7 @@ _STANDALONES_APPLY = [
     "descent_timer", "focus_fire", "corridor_fight", "wear_safe",
     "wear_loop_fix", "enhance_unstick", "move_poly_tolerant",   # QA-pass frozen-turn hang fixes (2026-07-24)
     "poly_wait_priority",   # werejackal fight/eat thrash -> wait out polymorph
+    "veteran_descent",      # intentional descend-reachable-stair / dig-down when stuck (fixes no-descent)
 ]
 # lore_patches env-flag levers, in order; apply_antistuck LAST so it is the OUTERMOST handle_exception.
 _LORE_PATCHES = [
