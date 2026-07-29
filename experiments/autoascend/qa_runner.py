@@ -15,6 +15,19 @@ Writes <out_prefix>.verdict.json and <out_prefix>.steps.jsonl .
 """
 import os, sys, json, traceback
 
+# REPRODUCIBILITY (2026-07-28): the game is deterministic per seed ONLY with PYTHONHASHSEED pinned. Python
+# randomizes set/dict iteration order per process by default, and AutoAscend's logic (e.g. explore_stairs picking
+# from a set of unexplored stairs) depends on that order -- so the SAME seed walks a different game each process,
+# and instrumentation perturbs the outcome. That silently invalidated single-seed A/B (prior "verified" results
+# ran on random-hashseed games). PYTHONHASHSEED must be set BEFORE the interpreter starts, so re-exec ourselves
+# with it pinned if it isn't already. Verified: two runs with PYTHONHASHSEED=0 are byte-identical trajectories.
+# Also disable .pyc writing: parallel games share the code mount, and concurrent __pycache__ writes race and
+# corrupt a temp .pyc -> a spurious FileNotFoundError mid-import (seen as e.g. "safe_eat: FileNotFoundError").
+if os.environ.get("PYTHONHASHSEED") != "0" or not os.environ.get("PYTHONDONTWRITEBYTECODE"):
+    os.environ["PYTHONHASHSEED"] = "0"
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
 seed = int(sys.argv[1]); OUTP = sys.argv[2]
 extra = [a for a in sys.argv[3:] if not a.startswith("--")]
 opt = {a.split("=")[0]: a.split("=")[1] for a in sys.argv[3:] if a.startswith("--") and "=" in a}
