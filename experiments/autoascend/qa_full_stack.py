@@ -24,6 +24,7 @@ _STANDALONES_APPLY = [
     "poly_wait_priority",   # werejackal fight/eat thrash -> wait out polymorph
     "veteran_descent",      # intentional descend-reachable-stair / dig-down when stuck (fixes no-descent)
     "container_loop_fix",   # empty-container check frozen-loop (deep QA pass, seed 14)
+    "move_attack_blocker",  # attack a hostile blocking the path -> kills the cyclic-panic crash (seed 21)
 ]
 # lore_patches env-flag levers, in order; apply_antistuck LAST so it is the OUTERMOST handle_exception.
 _LORE_PATCHES = [
