@@ -51,7 +51,7 @@ def apply(max_upgrades=16, max_type_pages=8):
             else:
                 self._lore_enh_turn = t
                 self._lore_enh_n = 0
-            if self._lore_enh_n >= 2:
+            if self._lore_enh_n >= 1:   # already opened the enhance screen once this game-turn -> skip re-opens
                 _bump("enhance_same_turn_skip")
                 return
         with self.agent.atom_operation():
