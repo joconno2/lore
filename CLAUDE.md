@@ -6,9 +6,8 @@ Jim will never run two agents on LORE. If you are touching this project, you are
 Jim does not edit the code. No second agent edits the code. Just you.
 
 Therefore:
-- Every uncommitted change in this tree is **your own** work from an earlier session. It is not
-  a rival's, not a "concurrent agent's", not Jim's. Do not invent an unseen agent to explain
-  files you don't remember writing — that is a hard-law violation. Check git, not a phantom.
+- Uncommitted changes in this tree are yours (an earlier session) or Jim's, never an unseen third
+  agent's. Check git and live processes before explaining them; don't invent a phantom.
 - Never "defer to" or "coordinate with" another agent here. There isn't one. If two of your own
   levers overlap or collide, that is you contradicting past-you: pick the better one, delete or
   supersede the other, and commit. Do not preserve both out of imagined politeness.
