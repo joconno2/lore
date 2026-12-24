@@ -8,6 +8,9 @@ import backoff
 import openai
 
 MAX_OUTPUT_TOKENS = 4096
+# NetHack port: every LLM call goes to a local llama.cpp server with an OpenAI-compatible API.
+LOCAL_MODEL = os.environ.get("DGM_LOCAL_MODEL", "qwen3-coder-30b-a3b")
+LOCAL_BASE_URL = os.environ.get("DGM_LLM_BASE_URL", "http://vertex.local:8080/v1")
 AVAILABLE_LLMS = [
     # Anthropic models
     "claude-3-5-sonnet-20240620",
@@ -35,6 +38,8 @@ AVAILABLE_LLMS = [
     "vertex_ai/claude-3-5-sonnet-v2@20241022",
     "vertex_ai/claude-3-sonnet@20240229",
     "vertex_ai/claude-3-haiku@20240307",
+    # Local model served by llama.cpp (OpenAI-compatible); added for the NetHack port
+    "qwen3-coder-30b-a3b",
     # DeepSeek models
     "deepseek-chat",
     "deepseek-coder",
@@ -49,7 +54,16 @@ def create_client(model: str):
     Returns:
         Tuple[Any, str]: A tuple containing the client instance and the client model name.
     """
-    if model.startswith("claude-"):
+    if model == LOCAL_MODEL:
+        print(f"Using local OpenAI-compatible server {LOCAL_BASE_URL} with model {model}.")
+        client = openai.OpenAI(
+            api_key=os.environ.get("DGM_LLM_API_KEY", "local"),
+            base_url=LOCAL_BASE_URL,
+            timeout=float(os.environ.get("DGM_LLM_TIMEOUT", "1200")),
+            max_retries=2,
+        )
+        return client, model
+    elif model.startswith("claude-"):
         print(f"Using Anthropic API with model {model}.")
         return anthropic.Anthropic(), model
     elif model.startswith("bedrock") and "claude" in model:
@@ -181,7 +195,21 @@ def get_response_from_llm(
     if msg_history is None:
         msg_history = []
 
-    if "claude" in model:
+    if model == LOCAL_MODEL:
+        new_msg_history = msg_history + [{"role": "user", "content": msg}]
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_message},
+                *new_msg_history,
+            ],
+            temperature=temperature,
+            n=1,
+            stop=None,
+        )
+        content = response.choices[0].message.content
+        new_msg_history = new_msg_history + [{"role": "assistant", "content": content}]
+    elif "claude" in model:
         new_msg_history = msg_history + [
             {
                 "role": "user",

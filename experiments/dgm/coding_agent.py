@@ -7,7 +7,7 @@ import os
 import threading
 
 from llm_withtools import CLAUDE_MODEL, OPENAI_MODEL, chat_with_agent
-from utils.eval_utils import get_report_score, msg_history_to_report, score_tie_breaker
+from llm import LOCAL_MODEL
 from utils.git_utils import diff_versus_commit, reset_to_commit, apply_patch
 
 # Thread-local storage for logger instances
@@ -82,7 +82,8 @@ class AgenticSystem:
         self.test_description = test_description
         self.self_improve = self_improve
         self.instance_id = instance_id if not self_improve else 'dgm'
-        self.code_model = CLAUDE_MODEL
+        # NetHack port: the coding model is the local model, not Claude.
+        self.code_model = LOCAL_MODEL
 
         # Initialize logger and store it in thread-local storage
         self.logger = setup_logger(chat_history_file)
@@ -147,8 +148,9 @@ At the end, please provide a summary that includes where the regression tests ar
 Your task is to run the regression tests in the {self.git_tempdir} directory to ensure that the changes made to the code address the <problem_description>.
 """
         new_msg_history = chat_with_agent(instruction, model=self.code_model, msg_history=[], logging=safe_log)
-        test_report = msg_history_to_report(self.instance_id, new_msg_history, model=self.code_model)
-        return test_report
+        # NetHack port: upstream parses the reply with SWE-bench log parsers (utils/eval_utils.py),
+        # which do not apply here. forward() never calls this method.
+        return new_msg_history
 
     def forward(self):
         """

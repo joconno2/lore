@@ -4,13 +4,19 @@ import json
 import math
 import os
 import random
+import time
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed, TimeoutError
 
-from prompts.self_improvement_prompt import find_selfimprove_eval_logs
+from nethack import harness
 from self_improve_step import self_improve
 from utils.common_utils import load_json_file
 from utils.docker_utils import setup_logger
 from utils.evo_utils import load_dgm_metadata, is_compiled_self_improve
+
+# NetHack port of DGM_outer.py. The loop is upstream's: choose parents from the archive with
+# score_child_prop, run selfimprove_size self-improve attempts in parallel, keep every child that
+# compiles and plays (keep_all), append the generation to dgm_metadata.jsonl. See README.md for
+# every change.
 
 def initialize_run(output_dir, prevrun_dir=None, polyglot=False):
     # Initialize archive
@@ -25,27 +31,14 @@ def initialize_run(output_dir, prevrun_dir=None, polyglot=False):
         start_gen_num = metadata['generation'] + 1
 
     # Copy cached initial version into experiment dir
-    initial_folder_name = 'initial' if not polyglot else 'initial_polyglot'
+    initial_folder_name = 'initial'
     if not prevrun_dir and not os.path.exists(f"{output_dir}/{initial_folder_name}"):
         if os.path.exists(initial_folder_name):
             os.system(f"cp -r {initial_folder_name}/ {output_dir}/initial")
         else:
-            raise RuntimeError("Error: Need to properly configure evaluation results for the initial version.")
-    
-    return archive, start_gen_num
+            raise RuntimeError("Error: Need to properly configure evaluation results for the initial version (run make_initial.py).")
 
-def any_exceeding_context_length(output_dir, commit_id, instance_ids):
-    """
-    Check if any of the issues have exceeded the context length.
-    """
-    for instance_id in instance_ids:
-        md_logs, _, _, _ = find_selfimprove_eval_logs(instance_id, output_dir, commit_id, filter=False)
-        md_log = md_logs[0]
-        error_str = "Error in get_response_withtools: Error code: 400 - {'message': 'Input is too long for requested model.'}"
-        # Repeated error_str means no attempt to fix it
-        if f'{error_str}\n{error_str}' in md_log:
-            return True
-    return False
+    return archive, start_gen_num
 
 def choose_selfimproves(output_dir, archive, selfimprove_size, method='random', run_baseline=None, polyglot=False):
     """
@@ -71,9 +64,16 @@ def choose_selfimproves(output_dir, archive, selfimprove_size, method='random', 
                 parent_commit = metadata['parent_commit']
                 candidates[parent_commit]['children_count'] += 1
         except Exception as e:
-            # probably because swe-eval failed, generated code did not compile, etc.
+            # probably because the evaluation failed, generated code did not compile, etc.
             print(f"{commit} not eligible for being a parent: {e}")
             continue
+
+    # NetHack port: upstream's accuracy is a resolve rate in [0, 1] and its sigmoid is centred on
+    # 0.5. The NetHack score is a ratio to frozen AutoAscend (1.0 = equal, 2.0 = the target), so it
+    # is halved before the sigmoid: frozen AutoAscend sits at the midpoint and the 2x target where
+    # a perfect resolve rate would sit.
+    def selection_score(commit):
+        return candidates[commit]['accuracy_score'] / 2.0
 
     # Choose parents based on method and baseline
     if run_baseline == 'no_darwin':
@@ -83,7 +83,7 @@ def choose_selfimproves(output_dir, archive, selfimprove_size, method='random', 
     elif method == 'score_prop':
         # Choose parents based on score
         commits = list(candidates.keys())
-        scores = [candidates[commit]['accuracy_score'] for commit in commits]
+        scores = [selection_score(commit) for commit in commits]
         scores = [1 / (1 + math.exp(-10*(score-0.5))) for score in scores]
         probabilities = [score / sum(scores) for score in scores]
         print(commits)
@@ -91,7 +91,7 @@ def choose_selfimproves(output_dir, archive, selfimprove_size, method='random', 
     elif method == 'score_child_prop':
         # Choose parents based on score and the number of children
         commits = list(candidates.keys())
-        scores = [candidates[commit]['accuracy_score'] for commit in commits]
+        scores = [selection_score(commit) for commit in commits]
         scores = [1 / (1 + math.exp(-10*(score-0.5))) for score in scores]
         children_counts = [candidates[commit]['children_count'] for commit in commits]
         children_counts = [1 / (1 + count) for count in children_counts]
@@ -109,41 +109,16 @@ def choose_selfimproves(output_dir, archive, selfimprove_size, method='random', 
         parent_commits = random.choices(list(candidates.keys()), k=selfimprove_size)
 
     # Choose entries for each parent
+    # NetHack port: upstream sometimes replaces the task with 'solve_empty_patches',
+    # 'solve_stochasticity' or 'solve_contextlength'. Those ask for changes to the coding agent
+    # itself, which is not the code being improved here, so they are dropped. The task is a random
+    # game of the parent that fell short of twice frozen AutoAscend's score on that seed.
     for parent_commit in parent_commits:
-        empty_ids = candidates[parent_commit]['total_emptypatch_ids']
         resolved_ids = candidates[parent_commit]['total_resolved_ids']
         unresolved_ids = candidates[parent_commit]['total_unresolved_ids']
-        
-        if polyglot:
-            entry_ids = empty_ids + unresolved_ids
-            if not entry_ids:
-                entry_ids = resolved_ids + empty_ids + unresolved_ids
-        else:
-            num_total_ids = len(empty_ids) + len(resolved_ids) + len(unresolved_ids)
-
-            # Solve empty patches
-            if len(empty_ids) >= 0.1 * num_total_ids and random.random() < 0.25:
-                entry = 'solve_empty_patches'
-                selfimprove_entries.append((parent_commit, entry))
-                continue
-
-            # Solve stochasticity
-            if random.random() < 0.25:
-                entry = 'solve_stochasticity'
-                selfimprove_entries.append((parent_commit, entry))
-                continue
-
-            # Solve context length
-            if any_exceeding_context_length(output_dir, parent_commit, empty_ids + unresolved_ids) and \
-                random.random() < 0.25:
-                entry = 'solve_contextlength'
-                selfimprove_entries.append((parent_commit, entry))
-                continue
-
-            # Choose a random unresolved entry
-            if unresolved_ids == 0:
-                continue
-            entry_ids = unresolved_ids
+        entry_ids = unresolved_ids if unresolved_ids else resolved_ids
+        if not entry_ids:
+            continue
         entry = random.choice(entry_ids)
         selfimprove_entries.append((parent_commit, entry))
 
@@ -189,91 +164,60 @@ def update_archive(output_dir, archive, new_ids, method='keep_all', noise_leeway
 
     return archive
 
-def get_full_eval_threshold(output_dir, archive):
-    """
-    Get the threshold for full evaluation.
-    """
-    archive_scores = []
-    num_full_eval = sum(len(load_json_file(f"./swe_bench/subsets/{size}.json"))
-                       for size in ['small', 'medium', 'big'])
-
-    # Get original score
-    original_score = get_original_score(output_dir)
-    archive_scores.append(original_score)
-
-    # Get scores from the archive
-    for run_id in archive:
-        metadata = load_json_file(os.path.join(output_dir, run_id, "metadata.json"))
-        total_submitted_instances = metadata["overall_performance"]["total_submitted_instances"]
-        # Skip if node did not have full evaluation
-        if total_submitted_instances < num_full_eval * 0.9:
-            continue
-        score = metadata["overall_performance"]["accuracy_score"]
-        archive_scores.append(score)
-
-    # Get threshold, second highest score
-    threshold = sorted(archive_scores, reverse=True)[1] if len(archive_scores) > 1 else archive_scores[0]
-    # Ensure threshold is at least 0.4
-    threshold = max(threshold, 0.4)
-
-    return threshold
-
 def main():
-    parser = argparse.ArgumentParser(description="Darwin Godel Machine!")
+    parser = argparse.ArgumentParser(description="Darwin Godel Machine on AutoAscend (NetHack)!")
     parser.add_argument("--max_generation", type=int, default=80, help="Maximum number of evolution iterations.")
     parser.add_argument("--selfimprove_size", type=int, default=2, help="Number of self-improvements attempts per DGM generation.")
     parser.add_argument("--selfimprove_workers", type=int, default=2, help="Number of parallel workers for self-improvement attempts.")
     parser.add_argument(
         "--choose_selfimproves_method", type=str, default='score_child_prop',
-        choices=['random', 'score_prop', 'score_child_prop' 'best'],
+        choices=['random', 'score_prop', 'score_child_prop', 'best'],
         help="Method to choose self-improve attempts.",
     )
     parser.add_argument("--continue_from", type=str, default=None, help="Directory to continue the run from.")
     parser.add_argument("--update_archive", type=str, default='keep_all', choices=['keep_better', 'keep_all'], help="Method to update the archive.")
     # self-improve arguments
-    parser.add_argument("--num_swe_evals", type=int, default=1, help="Number of repeated SWE evaluations to run for each self-improve attempt.")
+    parser.add_argument("--num_swe_evals", type=int, default=1, help="Number of repeated evaluations for each self-improve attempt (games are deterministic per seed, so 1).")
     parser.add_argument('--post_improve_diagnose', default=False, action='store_true', help='Diagnose the self-improvement after evaluation')
-    parser.add_argument("--shallow_eval", default=False, action='store_true', help="Run single shallow evaluation for self-improvement on swe.")
-    parser.add_argument("--polyglot", default=False, action='store_true', help="Run single shallow evaluation for self-improvement on swe.")
+    parser.add_argument("--shallow_eval", default=False, action='store_true', help="Only play the small seed set (1001..1010).")
     parser.add_argument("--eval_noise", type=float, default=0.1, help="Noise leeway for evaluation.")
-    parser.add_argument("--no_full_eval", default=False, action='store_true', help="Do not run full evaluation on swe if a node is the top N highest performing.")
+    parser.add_argument("--test_more_threshold", type=float, default=0.75, help="Ratio to frozen AutoAscend on the small seed set needed to play the medium set.")
+    parser.add_argument("--games_parallel", type=int, default=6, help="Games played at once, shared by all self-improve attempts.")
     # baselines
-    parser.add_argument("--run_baseline", type=str, default=None, choices=['no_selfimprove', 'no_darwin'], help="Baseline to run.")
+    parser.add_argument("--run_baseline", type=str, default=None, choices=['no_darwin'], help="Baseline to run.")
     args = parser.parse_args()
+
+    harness.set_games_parallel(args.games_parallel)
 
     # Variables for this DGM run
     if not args.continue_from:
         run_id = datetime.datetime.now().strftime("%Y%m%d%H%M%S_%f")
     else:
-        run_id = os.path.basename(args.continue_from)
-        
+        run_id = os.path.basename(os.path.normpath(args.continue_from))
+
     output_dir = os.path.join("./output_dgm", run_id)
     os.makedirs(output_dir, exist_ok=True)
 
     # Initialize
-    archive, start_gen_num = initialize_run(output_dir, prevrun_dir=args.continue_from, polyglot=args.polyglot)
+    archive, start_gen_num = initialize_run(output_dir, prevrun_dir=args.continue_from)
 
-    # SWE issues to consider
-    if not args.polyglot:
-        swe_issues_sm = load_json_file("./swe_bench/subsets/small.json")
-        swe_issues_med = load_json_file("./swe_bench/subsets/medium.json")
-    else:
-        swe_issues_sm = load_json_file("./polyglot/subsets/small.json")
-        swe_issues_med = load_json_file("./polyglot/subsets/medium.json")
+    # Game seeds to consider (the counterpart of the SWE-bench small and medium subsets)
+    swe_issues_sm = harness.SEEDS_SMALL
+    swe_issues_med = harness.SEEDS_MEDIUM
 
     # Set up logger
     logger = setup_logger(os.path.join(output_dir, "dgm_outer.log"))
     logger.info(f"Starting DGM run {run_id} with arguments: {vars(args)}")
     logger.info(f"Archive: {archive}")
-    test_more_threshold = 0.4
+    test_more_threshold = args.test_more_threshold
     # Run the DGM
     for gen_num in range(start_gen_num, args.max_generation):
+        gen_start = time.time()
         # Choose self-improve attempts
         selfimprove_entries = choose_selfimproves(
             output_dir, archive, args.selfimprove_size,
             method=args.choose_selfimproves_method,
             run_baseline=args.run_baseline,
-            polyglot=args.polyglot,
         )
         logger.info(f"Self-improve entries for generation {gen_num}: {selfimprove_entries}")
 
@@ -292,8 +236,6 @@ def main():
                     test_task_list=swe_issues_sm,
                     test_more_threshold=None if args.shallow_eval else test_more_threshold,
                     test_task_list_more=None if args.shallow_eval else swe_issues_med,
-                    polyglot=args.polyglot,
-                    full_eval_threshold=None if args.no_full_eval else get_full_eval_threshold(output_dir, archive),
                     run_baseline=args.run_baseline,
                 )
                 for parent_commit, entry in selfimprove_entries
@@ -329,8 +271,8 @@ def main():
                 "children": selfimprove_ids,
                 "children_compiled": selfimprove_ids_compiled,
                 "archive": archive,
+                "wall_seconds": round(time.time() - gen_start),
             }, indent=2) + "\n")
 
 if __name__ == "__main__":
     main()
-

@@ -107,6 +107,7 @@ def build_dgm_container(
         image_name='app',
         container_name='app-container',
         force_rebuild=False,
+        **run_kwargs,
     ):
     """
     Build the Docker image for the dgm app and start a container from it.
@@ -130,7 +131,8 @@ def build_dgm_container(
 
     try:
         # Run the container
-        container = client.containers.run(image=image_name, name=container_name, detach=True)
+        # NetHack port: run_kwargs carries extra_hosts (the LLM server) and a CPU cap.
+        container = client.containers.run(image=image_name, name=container_name, detach=True, **run_kwargs)
         safe_log(f"Container '{container_name}' started successfully.")
         return container
     except Exception as e:

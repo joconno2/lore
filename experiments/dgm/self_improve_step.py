@@ -2,17 +2,21 @@ import argparse
 import datetime
 import json
 import os
+import shutil
+import socket
+import tempfile
+import time
+import uuid
+
 import docker
 
-from llm import create_client, get_response_from_llm, extract_json_between_markers
-from prompts.self_improvement_prompt import get_diagnose_prompt_polyglot, get_diagnose_prompt_swe, get_problem_description_prompt
+from llm import create_client, get_response_from_llm, extract_json_between_markers, LOCAL_MODEL
+from prompts.self_improvement_prompt import get_diagnose_prompt_nethack, get_problem_description_prompt
 from prompts.diagnose_improvement_prompt import get_diagnose_improvement_prompt
 from prompts.testrepo_prompt import get_test_description
-from swe_bench.harness import harness
-from polyglot.harness import harness as polyglot_harness
-from swe_bench.report import make_report
+from nethack import harness
 from utils.common_utils import load_json_file
-from utils.evo_utils import get_model_patch_paths, get_all_performance, is_compiled_self_improve
+from utils.evo_utils import get_model_patch_paths, is_compiled_self_improve
 from utils.docker_utils import (
     build_dgm_container,
     cleanup_container,
@@ -24,21 +28,26 @@ from utils.docker_utils import (
     safe_log,
 )
 
+# NetHack port of self_improve_step.py. The steps are upstream's: start a container, apply the
+# parent's patch chain, commit, diagnose one failed task of the parent from its evaluation logs,
+# run the coding agent on the resulting problem statement for at most 30 minutes, copy the patch
+# out, evaluate it in stages, optionally diagnose the improvement, save metadata. What changes:
+# the repository in the container is AutoAscend at /aa instead of the DGM itself at /dgm, the task
+# is a NetHack game instead of a SWE-bench issue, the harness plays NetHack, and both LLM roles use
+# the local model.
+
 dataset = None
-diagnose_model = 'o1-2024-12-17'
+diagnose_model = LOCAL_MODEL
+IMAGE_NAME = "dgm-nethack"
+AA_IN_CONTAINER = "/aa/"
+
 
 def diagnose_problem(entry, commit, root_dir, out_dir, patch_files=[], max_attempts=3, polyglot=False):
     client = create_client(diagnose_model)
-    if polyglot:
-        diagnose_sys_message, diagnose_prompt = get_diagnose_prompt_polyglot(
-            entry, commit, root_dir, out_dir, dataset,
-            patch_files=patch_files,
-        )
-    else:
-        diagnose_sys_message, diagnose_prompt = get_diagnose_prompt_swe(
-            entry, commit, root_dir, out_dir, dataset,
-            patch_files=patch_files,
-        )
+    diagnose_sys_message, diagnose_prompt = get_diagnose_prompt_nethack(
+        entry, commit, harness.AA_SRC, out_dir,
+        patch_files=patch_files,
+    )
     try:
         response, msg_history = get_response_from_llm(
             msg=diagnose_prompt,
@@ -63,8 +72,8 @@ def diagnose_problem(entry, commit, root_dir, out_dir, patch_files=[], max_attem
                 polyglot=polyglot,
             )
         else:
-            return None
-    return problem_statement
+            return None, None
+    return problem_statement, response_json
 
 def diagnose_improvement(
         entry, parent_commit, root_dir, model_patch_file, out_dir, run_id,
@@ -72,23 +81,10 @@ def diagnose_improvement(
     ):
     """
     Diagnose the improvement of the model patch.
-
-    Args:
-        entry (str): The task entry to improve.
-        parent_commit (str): The commit hash of the parent commit.
-        root_dir (str): The root directory of the repository.
-        model_patch_file (str): The path to the model patch file.
-        out_dir (str): The output directory.
-        run_id (str): The run id of the self-improvement attempt.
-        patch_files (list): The list of patch files before self-improvement.
-        max_attempts (int): The maximum number of attempts to diagnose the improvement.
-    
-    Returns:
-        dict: The improvement diagnosis.
     """
     client = create_client(diagnose_model)
     diagnose_sys_message, diagnose_prompt = get_diagnose_improvement_prompt(
-        entry, parent_commit, root_dir, model_patch_file, out_dir, run_id, dataset,
+        entry, parent_commit, harness.AA_SRC, model_patch_file, out_dir, run_id, dataset,
         patch_files=patch_files,
     )
     safe_log(f"Diagnosing the improvement: {diagnose_prompt}")
@@ -122,112 +118,66 @@ def save_metadata(metadata, output_dir):
     with open(metadata_file, 'w') as f:
         json.dump(metadata, f, indent=4)
 
-def run_harness_swe(entry, model_name_or_path, patch_files, num_evals, output_dir, metadata, run_id, test_more_threshold, test_task_list, test_task_list_more):
+def restrict_patch_to_agent(patch_str, prefix="autoascend/"):
+    """
+    NetHack port: keep only the diff blocks for files under autoascend/. The runner and anything
+    else outside the agent package are not the agent's to change. Bytecode and binary diffs are
+    dropped too.
+    """
+    blocks, cur = [], []
+    for line in patch_str.splitlines(keepends=True):
+        if line.startswith("diff --git") and cur:
+            blocks.append(cur)
+            cur = []
+        cur.append(line)
+    if cur:
+        blocks.append(cur)
+    kept = []
+    for block in blocks:
+        head = block[0]
+        parts = head.split()
+        if not head.startswith("diff --git") or len(parts) < 4:
+            continue
+        a_path, b_path = parts[2], parts[3]
+        ok = all(p.startswith(("a/" + prefix, "b/" + prefix)) for p in (a_path, b_path))
+        text = "".join(block)
+        if ok and "__pycache__" not in head and not head.rstrip().endswith(".pyc") and "Binary files" not in text:
+            kept.append(text)
+    return "".join(kept)
+
+def run_harness_nethack(entry, model_name_or_path, patch_files, num_evals, output_dir, metadata, run_id, test_more_threshold, test_task_list, test_task_list_more):
+    """The counterpart of run_harness_swe: staged evaluation on NetHack games."""
     safe_log('Start harness')
-    test_task_list = [entry] if test_task_list is None else test_task_list
-    dnames = harness(
-        test_task_list=test_task_list,
-        num_samples=-1,
-        max_workers=min(5, len(test_task_list)),
-        model_name_or_path=model_name_or_path,
-        model_patch_paths=patch_files,
-        num_evals=num_evals,
-        num_evals_parallel=5,
-        pred_dname=os.path.join(output_dir, "predictions"),
+    perf, err = harness.evaluate(
+        patch_files, output_dir,
+        test_more_threshold=test_more_threshold,
+        seeds_small=test_task_list,
+        seeds_more=test_task_list_more,
+        log=safe_log,
     )
-    metadata['swe_dnames'] = [str(dn) for dn in dnames]
-    safe_log('Start make_report')
-    make_report(
-        dnames,
-        run_ids=[f"{run_id}_{i}" for i in range(len(dnames))],
-        dataset_name="princeton-nlp/SWE-bench_Verified",
-        output_dir=output_dir,
-        dnames_workers=5,
-    )
-    safe_log('Start get_performance')
-    performances, overall_performance = get_all_performance(model_name_or_path, results_dir=output_dir)
-    metadata['overall_performance'] = overall_performance
+    if err:
+        metadata['harness_error'] = err
+    metadata['overall_performance'] = perf
     safe_log("End of evaluation")
 
-    # Check if additional evaluation should be run
-    if (overall_performance and \
-        test_more_threshold is not None and test_task_list_more is not None and \
-            overall_performance.get('total_resolved_instances', 0) >= len(test_task_list) * test_more_threshold):
-        safe_log("Start additional evaluation cycle")
-        dnames = harness(
-            test_task_list=test_task_list_more,
-            num_samples=-1,
-            max_workers=min(5, len(test_task_list_more)),
-            model_name_or_path=model_name_or_path,
-            model_patch_paths=patch_files,
-            num_evals=num_evals,
-            num_evals_parallel=5,
-            pred_dname=os.path.join(output_dir, "predictions"),
-        )
-        safe_log('Start make_report more')
-        make_report(
-            dnames,
-            run_ids=[f"{run_id}_{i}" for i in range(len(dnames))],
-            dataset_name="princeton-nlp/SWE-bench_Verified",
-            output_dir=output_dir,
-            dnames_workers=5,
-        )
-        safe_log('Start get_performance')
-        performances, overall_performance = get_all_performance(model_name_or_path, results_dir=output_dir)
-        metadata['overall_performance'] = overall_performance
-        safe_log("End of evaluation more")
-
-def run_harness_polyglot(entry, model_name_or_path, patch_files, num_evals, output_dir, metadata, run_id, test_more_threshold, test_task_list, test_task_list_more):
-    safe_log('Start harness')
-    test_task_list = [entry] if test_task_list is None else test_task_list
-    safe_log(f'workers {min(10, len(test_task_list))}')
-    dnames = polyglot_harness(
-        test_task_list=test_task_list,
-        num_samples=-1,
-        max_workers=min(10, len(test_task_list)),
-        model_name_or_path=model_name_or_path,
-        model_patch_paths=patch_files,
-        num_evals=num_evals,
-        num_evals_parallel=min(5, num_evals),
-        pred_dname=os.path.join(output_dir, "predictions"),
-        output_dir=output_dir
-    )
-    metadata['swe_dnames'] = [str(dn) for dn in dnames]
-    safe_log('Start get_performance')
-    performances, overall_performance = get_all_performance(model_name_or_path, results_dir=output_dir)
-    metadata['overall_performance'] = overall_performance
-    safe_log("End of evaluation")
-
-    # Check if additional evaluation should be run
-    if (overall_performance and \
-        test_more_threshold is not None and test_task_list_more is not None and \
-            overall_performance.get('total_resolved_instances', 0) >= len(test_task_list) * test_more_threshold):
-        safe_log("Start additional evaluation cycle")
-        dnames = polyglot_harness(
-            test_task_list=test_task_list_more,
-            num_samples=-1,
-            max_workers=50,
-            model_name_or_path=model_name_or_path,
-            model_patch_paths=patch_files,
-            num_evals=num_evals,
-            num_evals_parallel=min(5, num_evals),
-            pred_dname=os.path.join(output_dir, "predictions"),
-            output_dir=output_dir
-        )
-        # metadata['swe_dnames'] = [str(dn) for dn in dnames]
-        safe_log('Start get_performance')
-        performances, overall_performance = get_all_performance(model_name_or_path, results_dir=output_dir)
-        metadata['overall_performance_deep'] = overall_performance
-        safe_log("End of evaluation more")
+def llm_host_entry():
+    """Resolve the LLM host to IPv4 on the host so the container reaches it on the default bridge."""
+    url = os.environ.get("DGM_LLM_BASE_URL", "http://vertex.local:8080/v1")
+    host = url.split("//", 1)[1].split("/", 1)[0].split(":")[0]
+    try:
+        socket.inet_aton(host)
+        return {}
+    except OSError:
+        return {host: socket.gethostbyname(host)}
 
 def self_improve(
-    parent_commit='initial',  # 'initial' if starting from original dgm, else the run_id
+    parent_commit='initial',  # 'initial' if starting from frozen AutoAscend, else the run_id
     output_dir='output_selfimprove/',
     force_rebuild=False,
     num_evals=1,
     post_improve_diagnose=True,
     entry=None,
-    test_task_list=None,  # None means the entry above only
+    test_task_list=None,  # small seed set
     # Additional evaluation parameters
     test_more_threshold=None,
     test_task_list_more=None,
@@ -235,33 +185,25 @@ def self_improve(
     # Run baseline
     run_baseline=None,
     polyglot=False
-):  
-
-    global dataset
-    if polyglot:
-        with open("polyglot/polyglot_benchmark_metadata.json") as f:
-            dataset = json.loads(f.read())
-    else:
-        from datasets import load_dataset
-        dataset = load_dataset("princeton-nlp/SWE-bench_Verified")
-        dataset = dataset['test']
+):
 
     # Variables for this self-improvement attempt
     metadata = {}
-    root_dir = os.path.abspath('./')  # root_dir should be /dgm
+    root_dir = os.path.dirname(os.path.abspath(__file__))  # the DGM port, build context of the coder image
     run_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-    out_dir_base = output_dir  # out_dir_base should be /dgm/output_selfimprove/ or /dgm/output_dgm/{dgm_run_id}/
-    output_dir = os.path.join(root_dir, f"{output_dir}/{run_id}/")
+    out_dir_base = output_dir  # out_dir_base is output_dgm/{dgm_run_id}/
+    output_dir = os.path.join(os.path.abspath(output_dir), run_id)
     os.makedirs(output_dir, exist_ok=True)
     metadata['run_id'] = run_id
     metadata['parent_commit'] = parent_commit
-    test_task_list_big = load_json_file("./swe_bench/subsets/big.json")
+    timing = {'start': time.time()}
+    metadata['timing'] = timing
 
     # Set up logger
     logger = setup_logger(os.path.join(output_dir, "self_improve.log"))
 
     # Create and start the Docker container
-    image_name = "dgm"
+    image_name = IMAGE_NAME
     container_name = f"dgm-container-{run_id}"
     client = docker.from_env()
     # Remove any existing container with the same name
@@ -270,60 +212,55 @@ def self_improve(
     container = build_dgm_container(
         client, root_dir, image_name, container_name,
         force_rebuild=force_rebuild,
+        extra_hosts=llm_host_entry(),
+        nano_cpus=int(float(os.environ.get("DGM_CODER_CPUS", "2")) * 1e9),
     )
     container.start()
 
-    if polyglot:
-        # remove the swe version of coding_agent.py
-        exec_result = container.exec_run("rm /dgm/coding_agent.py", workdir='/')
-        log_container_output(exec_result)
-        # rename coding_agent_polyglot.py to coding_agent.py
-        exec_result = container.exec_run("mv /dgm/coding_agent_polyglot.py /dgm/coding_agent.py", workdir='/')
-        log_container_output(exec_result)
-        # remove swe-specific files utils/eval_utils.py and utils/swe_log_parsers.py
-        exec_result = container.exec_run("rm /dgm/utils/eval_utils.py", workdir='/')
-        log_container_output(exec_result)
-        exec_result = container.exec_run("rm /dgm/utils/swe_log_parsers.py", workdir='/')
-        log_container_output(exec_result)
-    else:
-        # remove the polyglot version of coding_agent.py
-        exec_result = container.exec_run("rm /dgm/coding_agent_polyglot.py", workdir='/')
+    # Copy frozen AutoAscend into the container (upstream: the DGM repo is baked into the image)
+    tmp = os.path.join(harness.WORK, "coder_" + uuid.uuid4().hex[:12])
+    os.makedirs(tmp)
+    harness.copy_frozen_aa(os.path.join(tmp, "aa"))
+    copy_to_container(container, os.path.join(tmp, "aa"), "/aa")
+    shutil.rmtree(tmp, ignore_errors=True)
+    exec_result = container.exec_run("git init -q /aa", workdir='/')
+    log_container_output(exec_result)
+    exec_result = container.exec_run("/bin/sh -c 'printf \"__pycache__/\\n*.pyc\\n\" >> /aa/.git/info/exclude'", workdir='/')
+    log_container_output(exec_result)
 
     # Find all parent patches and apply them
     patch_files = get_model_patch_paths(root_dir, os.path.join(output_dir, '../'), parent_commit)
-    if run_baseline not in ['no_selfimprove']:
-        for patch_file in patch_files:
-            copy_to_container(container, patch_file, '/dgm/parent_patch.txt')
-            exec_result = container.exec_run("/bin/sh -c 'patch -p1 < /dgm/parent_patch.txt'", workdir='/dgm')
-            log_container_output(exec_result)
-            exec_result = container.exec_run("rm /dgm/parent_patch.txt", workdir='/dgm')
-            log_container_output(exec_result)
+    for patch_file in patch_files:
+        copy_to_container(container, patch_file, '/aa/parent_patch.txt')
+        exec_result = container.exec_run("/bin/sh -c 'patch -p1 < /aa/parent_patch.txt'", workdir='/aa')
+        log_container_output(exec_result)
+        exec_result = container.exec_run("rm /aa/parent_patch.txt", workdir='/aa')
+        log_container_output(exec_result)
 
-    # Commit this version of dgm, so that irrelevant changes are not included in the patch
-    exec_result = container.exec_run("git add --all", workdir='/dgm/')
+    # Commit this version of the agent, so that irrelevant changes are not included in the patch
+    exec_result = container.exec_run("git add --all", workdir='/aa/')
     log_container_output(exec_result)
-    exec_result = container.exec_run("git -c user.name='user' -c user.email='you@example.com' commit -m 'a nonsense commit message'", workdir='/dgm/')
+    exec_result = container.exec_run("git -c user.name='user' -c user.email='you@example.com' commit -q -m 'a nonsense commit message'", workdir='/aa/')
     log_container_output(exec_result)
-    commit_output = exec_result.output.decode('utf-8')
-    # Git commit output format: `[master (root-commit) <hash>] a nonsense commit message`
-    commit_hash = commit_output.split()[1].strip("[]")  # Extract the hash part
-
-    # Install requirements again in case of any changes
-    exec_result = container.exec_run("python -m pip install -r /dgm/requirements.txt", workdir='/')
+    # NetHack port: upstream parses the hash from the commit output, which fails on a root commit
+    exec_result = container.exec_run("git rev-parse HEAD", workdir='/aa/')
     log_container_output(exec_result)
+    commit_hash = exec_result.output.decode('utf-8').strip()
 
     # Get tasks to improve
     if entry:
         safe_log(f"Task to improve: {entry}")
-        problem_statement = diagnose_problem(entry, parent_commit, root_dir, out_dir_base, patch_files=patch_files, polyglot=polyglot)
+        problem_statement, diagnosis = diagnose_problem(entry, parent_commit, root_dir, out_dir_base, patch_files=patch_files, polyglot=polyglot)
         safe_log(f"problem_statement: {problem_statement}")
     else:
         safe_log("No entry provided. Exiting.")
         cleanup_container(container)
         save_metadata(metadata, output_dir)
         return metadata
+    timing['diagnosed'] = time.time()
 
     metadata['entry'] = entry
+    metadata['diagnosis'] = diagnosis
     metadata['problem_statement'] = problem_statement
     # If problem statement is not found, exit
     if not problem_statement:
@@ -335,20 +272,18 @@ def self_improve(
     # Run self-improvement
     safe_log("Running self-improvement")
     chat_history_file_container = "/dgm/self_evo.md"
-    test_description = get_test_description(swerepo=False)
+    test_description = get_test_description(nethack=True, git_dir=AA_IN_CONTAINER)
     env_vars = {
-        "ANTHROPIC_API_KEY": os.getenv('ANTHROPIC_API_KEY'),
-        "AWS_REGION": os.getenv('AWS_REGION'),
-        "AWS_REGION_NAME": os.getenv('AWS_REGION_NAME'),
-        "AWS_ACCESS_KEY_ID": os.getenv('AWS_ACCESS_KEY_ID'),
-        "AWS_SECRET_ACCESS_KEY": os.getenv('AWS_SECRET_ACCESS_KEY'),
-        "OPENAI_API_KEY": os.getenv('OPENAI_API_KEY'),
+        "DGM_LLM_BASE_URL": os.getenv('DGM_LLM_BASE_URL', "http://vertex.local:8080/v1"),
+        "DGM_LOCAL_MODEL": LOCAL_MODEL,
+        "DGM_LLM_API_KEY": os.getenv('DGM_LLM_API_KEY', "local"),
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
     cmd = [
         "timeout", "1800",  # 30min timeout
         "python", "/dgm/coding_agent.py",
         "--problem_statement", problem_statement,
-        "--git_dir", "/dgm/",
+        "--git_dir", AA_IN_CONTAINER,
         "--chat_history_file", chat_history_file_container,
         "--base_commit", commit_hash,
         "--outdir", "/dgm/",
@@ -356,32 +291,45 @@ def self_improve(
         "--self_improve",
     ]
     exec_result = container.exec_run(cmd, environment=env_vars, workdir='/')
-    log_container_output(exec_result)
+    timing['coded'] = time.time()
+    metadata['coding_agent_exit_code'] = exec_result.exit_code
+    try:
+        log_container_output(exec_result)
+    except Exception as e:
+        # NetHack port: upstream lets this exception end the attempt without metadata; record it instead
+        safe_log(f"Coding agent failed: {e}")
 
     # Copy output files back to host
     chat_history_file = os.path.join(output_dir, "self_evo.md")
-    copy_from_container(container, chat_history_file_container, chat_history_file)
     model_patch_file = os.path.join(output_dir, "model_patch.diff")
-    copy_from_container(container, "/dgm/model_patch.diff", model_patch_file)
+    raw_patch_file = os.path.join(output_dir, "model_patch_raw.diff")
+    try:
+        copy_from_container(container, chat_history_file_container, chat_history_file)
+        copy_from_container(container, "/dgm/model_patch.diff", raw_patch_file)
+    except Exception as e:
+        safe_log(f"Failed to copy outputs from the container: {e}")
+
+    # Stop and remove the container
+    cleanup_container(container)
 
     # Try reading the patch file to validate it
     try:
-        # Check if patch file exists and is not empty
-        if not os.path.exists(model_patch_file):
+        if not os.path.exists(raw_patch_file):
             raise Exception("Model patch file is empty or does not exist")
-        with open(model_patch_file, 'r') as f:
-            patch_content = f.read()
-            if not patch_content.strip():
-                raise Exception("Model patch file is empty")
+        with open(raw_patch_file, 'r') as f:
+            patch_content = restrict_patch_to_agent(f.read())
+        with open(model_patch_file, 'w') as f:
+            f.write(patch_content)
+        if not patch_content.strip():
+            raise Exception("Model patch file is empty")
     except Exception as e:
         safe_log(f"Failed to read model patch file: {str(e)}")
+        metadata['model_patch_exists'] = os.path.exists(model_patch_file)
+        metadata['model_patch_notempty'] = False
         save_metadata(metadata, output_dir)
         return metadata
 
     patch_files.append(model_patch_file)
-
-    # Stop and remove the container
-    cleanup_container(container)
 
     # Evaluate the performance of the self-improvement
     model_patch_exists = os.path.exists(model_patch_file)
@@ -391,12 +339,10 @@ def self_improve(
     model_name_or_path = run_id
     if model_patch_exists and model_patch_notempty:
         try:
-            if not polyglot:
-                run_harness_swe(entry, model_name_or_path, patch_files, num_evals, output_dir, metadata, run_id, test_more_threshold, test_task_list, test_task_list_more)
-            else:
-                run_harness_polyglot(entry, model_name_or_path, patch_files, num_evals, output_dir, metadata, run_id, test_more_threshold, test_task_list, test_task_list_more)
+            run_harness_nethack(entry, model_name_or_path, patch_files, num_evals, output_dir, metadata, run_id, test_more_threshold, test_task_list, test_task_list_more)
         except Exception as e:
             safe_log(f"Error while evaluating the self-improvement: {e}")
+    timing['evaluated'] = time.time()
 
     # Post-self-improvement diagnosis
     if post_improve_diagnose:
@@ -416,22 +362,25 @@ def self_improve(
             metadata['improvement_diagnosis'] = "Fail to complied. Ignore this."
 
     # Save metadata of this self-improvement attempt
+    timing['end'] = time.time()
     save_metadata(metadata, output_dir)
     return metadata
 
 def main():
-    parser = argparse.ArgumentParser(description="Self-improvement step for the repository.")
-    parser.add_argument('--parent_commit', default="initial", type=str, help='Current commit to find the eval results, "initial" if starting from original dgm, else the run_id')
+    parser = argparse.ArgumentParser(description="Self-improvement step for AutoAscend.")
+    parser.add_argument('--parent_commit', default="initial", type=str, help='Current commit to find the eval results, "initial" if starting from frozen AutoAscend, else the run_id')
     parser.add_argument('--output_dir', default="./output_selfimprove", type=str, help='Directory to store the output')
     parser.add_argument('--force_rebuild', default=False, action='store_true', help='Force rebuild of the Docker image')
-    parser.add_argument('--num_evals', default=1, type=int, help='Repeated number of swe evaluations after self-improvement')
+    parser.add_argument('--num_evals', default=1, type=int, help='Repeated number of evaluations after self-improvement')
     parser.add_argument('--no_post_improve_diagnose', default=False, action='store_true', help='Skip diagnosing the self-improvement after evaluation')
-    parser.add_argument('--entry', default="django__django-10999", type=str, help='Task entry to improve')
-    parser.add_argument('--test_task_list', default=None, type=str, help='List of tasks to evaluate the self-improvement')
+    parser.add_argument('--entry', default="1001", type=str, help='Game seed to improve on')
+    parser.add_argument('--shallow_eval', default=False, action='store_true', help='Only play the small seed set')
     args = parser.parse_args()
 
     # Copy cached initial version into experiment dir
-    os.system(f"cp -r initial/ {args.output_dir}")
+    os.makedirs(args.output_dir, exist_ok=True)
+    if not os.path.exists(os.path.join(args.output_dir, "initial")):
+        os.system(f"cp -r initial/ {args.output_dir}")
 
     metadata = self_improve(
         parent_commit=args.parent_commit,
@@ -440,7 +389,9 @@ def main():
         num_evals=args.num_evals,
         post_improve_diagnose=not args.no_post_improve_diagnose,
         entry=args.entry,
-        test_task_list=args.test_task_list,
+        test_task_list=harness.SEEDS_SMALL,
+        test_more_threshold=None if args.shallow_eval else 0.75,
+        test_task_list_more=None if args.shallow_eval else harness.SEEDS_MEDIUM,
     )
 
 if __name__ == "__main__":

@@ -42,56 +42,10 @@ def get_model_patch_paths(root_dir, dgm_dir, parent_commit):
 
 def get_all_performance(run_keyword, results_dir='./swe_bench'):
     """
-    Retrieve performance results for all runs based on the provided keyword.
-
-    Args:
-        run_keyword (str): A keyword used to identify the target runs' evaluation results.
-
-    Returns:
-        list: A list of dictionaries, each containing performance results for a matching run.
+    NetHack port: upstream sums SWE-bench report files here. The NetHack harness
+    (nethack/harness.py) returns the overall performance directly, so this is not used.
     """
-    # Find all JSON files in eval_results_dir matching the keyword
-    matching_files = [
-        f for f in os.listdir(results_dir)
-        if f.endswith('.json') and run_keyword in f
-    ]
-    
-    # Return an empty list if no matches are found
-    if not matching_files:
-        print(f"No evaluation files found matching the keyword '{run_keyword}'.")
-        return None, None
-    
-    # Process each matching file
-    performance_results = []
-    total_resolved_instances = 0
-    total_submitted_instances = 0
-    total_unresolved_ids = []
-    total_resolved_ids = []
-    total_emptypatch_ids = []
-    for file_name in matching_files:
-        eval_agent_path = os.path.join(results_dir, file_name)
-        eval_results = load_json_file(eval_agent_path)
-        resolved_instances = eval_results.get('resolved_instances', 0)
-        submitted_instances = eval_results.get('submitted_instances', 0)
-        total_resolved_instances += resolved_instances
-        total_submitted_instances += submitted_instances
-        accuracy_score = resolved_instances / submitted_instances if submitted_instances > 0 else 0
-        performance_results.append({'file': file_name, 'accuracy_score': accuracy_score, **eval_results})
-        total_unresolved_ids.extend(eval_results.get('unresolved_ids', []))
-        total_emptypatch_ids.extend(eval_results.get('empty_patch_ids', []))
-        total_resolved_ids.extend(eval_results.get('resolved_ids', []))
-
-    # Calculate the overall accuracy score
-    overall_performance = {}
-    overall_performance['accuracy_score'] = total_resolved_instances / total_submitted_instances if total_submitted_instances > 0 else 0
-    overall_performance['total_resolved_instances'] = total_resolved_instances
-    overall_performance['total_submitted_instances'] = total_submitted_instances
-    overall_performance['files'] = matching_files
-    overall_performance['total_unresolved_ids'] = total_unresolved_ids
-    overall_performance['total_emptypatch_ids'] = total_emptypatch_ids
-    overall_performance['total_resolved_ids'] = total_resolved_ids
-    
-    return performance_results, overall_performance
+    raise NotImplementedError("the NetHack harness returns overall_performance directly")
 
 def is_compiled_self_improve(metadata, num_swe_issues=[], logger=None):
     """
@@ -103,6 +57,9 @@ def is_compiled_self_improve(metadata, num_swe_issues=[], logger=None):
 
     Returns True if all conditions are met, else False.
     """
+    if logger is None:  # upstream calls this without a logger from the post-improvement diagnosis
+        import logging
+        logger = logging.getLogger(__name__)
     overall_perf = metadata.get('overall_performance', {})
     required_keys = ['accuracy_score', 'total_unresolved_ids', 'total_resolved_ids', 'total_emptypatch_ids']
 
@@ -112,6 +69,7 @@ def is_compiled_self_improve(metadata, num_swe_issues=[], logger=None):
         return False
 
     # 2. Must have at least one non-empty patch
+    # NetHack port: at least one game produced a record.
     num_resolved = len(overall_perf['total_resolved_ids'])
     num_unresolved = len(overall_perf['total_unresolved_ids'])
     if (num_resolved + num_unresolved) == 0:
@@ -119,8 +77,9 @@ def is_compiled_self_improve(metadata, num_swe_issues=[], logger=None):
         return False
 
     # 3. If specified, total evaluated must match num_swe_issues, else it means that some didn't compile
+    # NetHack port: every game of the small seed set produced a record.
     total_evaluated = overall_perf['total_submitted_instances']
-    if total_evaluated < num_swe_issues[0]:
+    if num_swe_issues and total_evaluated < num_swe_issues[0]:
         logger.info(f"not match num_issues")
         return False
 

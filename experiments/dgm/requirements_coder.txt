@@ -1,0 +1,5 @@
+# Inside the coder container (Python 3.8 in aall/autoascend:frozen)
+anthropic
+backoff
+GitPython
+openai
