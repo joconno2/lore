@@ -1,0 +1,87 @@
+# OpenEvolve 0.4.1 config for NetHack attempt 1 (AutoAscend strategy and combat code).
+# OpenEvolve's shipped defaults (configs/default_config.yaml), changed only where the domain forces it:
+#   llm.*: local model on vertex instead of Gemini; timeout raised for ~80k-token prompts; max_tokens 16384
+#     because the model copies whole AutoAscend functions into SEARCH blocks and 4096 truncated every diff
+#   max_code_length: the evolved file is ~47k characters (two AutoAscend source files)
+#   evaluator.timeout: a stage-3 evaluation plays 100 full games
+#   evaluator.parallel_evaluations: 2, so two evaluations share trx's 64 cores
+#   prompt.system_message: the problem text
+#   database.db_path: persist the run
+max_iterations: 1000
+checkpoint_interval: 10
+log_level: "INFO"
+random_seed: 42
+diff_based_evolution: true
+full_rewrite_probability: 0.0
+max_code_length: 60000
+enforce_evolve_blocks: false
+
+llm:
+  models:
+    - name: "qwen3-coder-30b-a3b"
+      weight: 1.0
+  evaluator_models:
+    - name: "qwen3-coder-30b-a3b"
+      weight: 1.0
+  api_base: "http://vertex.local:8080/v1"
+  api_key: "none"
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 16384
+  timeout: 900
+  retries: 3
+  retry_delay: 5
+
+prompt:
+  system_message: |
+    You are improving AutoAscend, the rule-based agent that won the NeurIPS 2021 NetHack Challenge.
+    It plays a lawful female dwarven Valkyrie in NetHackChallenge-v0 (NLE 0.7.3): the real game, no wizard mode, full action set.
+    The goal is to beat the game (ascend). On the way, the measure is the in-game score and how deep in the dungeon the character gets.
+    Frozen AutoAscend on 100 seeds: median score 9,708, median deepest dungeon level 4; 35% of games never leave dungeon level 1;
+    about three quarters of deaths are in combat, the rest mostly starvation. The target is at least twice the median score.
+
+    The program you edit is two AutoAscend source files, each introduced by a line `# ==== FILE: autoascend/<path> ====`.
+    Keep both FILE lines exactly as they are; everything after a FILE line, up to the next FILE line, becomes that file.
+    - autoascend/global_logic.py: the strategy layer. GlobalLogic.global_strategy() composes strategies with
+      .preempt() and .repeat(); current_strategy() decides what to do next (explore, descend, go to the Gnomish Mines,
+      solve Sokoban, pray, eat, offer corpses, dip for Excalibur). Strategies are generators wrapped by @Strategy.wrap:
+      the first yield says whether the strategy applies (True/False), then the body acts through self.agent.
+    - autoascend/combat/fight_heur.py: combat. get_priorities() scores moves and attacks around the agent;
+      melee_monster_priority, ranged_priority, elbereth_action and wait_action decide fights, retreats and Elbereth.
+    The rest of AutoAscend (agent.py, perception, map, items, character, exploration) is fixed; use its existing API.
+    Code must stay valid Python with the same imports available. A crash or an endless loop ends the game with a low score.
+    Large strategic changes are welcome; small tweaks that do not move the median score are of little value.
+  num_top_programs: 3
+  num_diverse_programs: 2
+  use_template_stochasticity: true
+  include_artifacts: true
+  max_artifact_bytes: 20480
+
+database:
+  db_path: "./oe_db"
+  in_memory: true
+  log_prompts: true
+  population_size: 1000
+  archive_size: 100
+  num_islands: 5
+  migration_interval: 50
+  migration_rate: 0.1
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.2
+  exploitation_ratio: 0.7
+  feature_dimensions:
+    - "complexity"
+    - "diversity"
+  feature_bins: 10
+  diversity_reference_size: 20
+
+evaluator:
+  timeout: 3600
+  max_retries: 3
+  cascade_evaluation: true
+  cascade_thresholds:
+    - 0.5
+    - 0.75
+  parallel_evaluations: 2
+  use_llm_feedback: false
+  enable_artifacts: true

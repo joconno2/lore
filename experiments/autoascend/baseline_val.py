@@ -1,4 +1,4 @@
-import sys, json, gym, nle, time, re
+import sys, json, gym, nle, time, re, os, signal
 seed = int(sys.argv[1]); OUT = sys.argv[2]
 # LEGIT: real game, lawful dwarven Valkyrie, full 113-action space, NO wizard mode,
 # NO placement teleport, NO wished kit. Vanilla AutoAscend playing an honest game.
@@ -26,6 +26,10 @@ env.step = hook
 from autoascend.env_wrapper import EnvWrapper
 w = EnvWrapper(env, agent_args=dict(panic_on_errors=False, verbose=False))
 t0 = time.time()
+# Hard cap on wall time: NLE runs as PID 1 in the container and ignores SIGTERM, so an outer
+# `timeout` cannot stop a looping game. The alarm raises inside the agent and the summary is still written.
+def _alarm(signum, frame): raise TimeoutError("game wall-time cap")
+signal.signal(signal.SIGALRM, _alarm); signal.alarm(int(os.environ.get("GAME_TMO", "1800")))
 try:
     w.main(); end = "finished"
 except BaseException as e:
