@@ -114,7 +114,11 @@ def build_dgm_container(
     """
     try:
         # Build the Docker image if force_rebuild is set or the image doesn't exist
-        if force_rebuild or not any(image.tags for image in client.images.list() if image_name in image.tags):
+        # NetHack port: upstream compares image_name with tags such as 'name:latest', which never
+        # matches, so it rebuilt the image on every attempt; two attempts building at once made one
+        # fail to start its container. Match the tag with or without ':latest'.
+        tags = {t for image in client.images.list() for t in image.tags}
+        if force_rebuild or not ({image_name, f"{image_name}:latest"} & tags):
             safe_log("Building the Docker image...")
             image, logs = client.images.build(path=repo_path, tag=image_name, rm=True)
             for log_entry in logs:
@@ -124,7 +128,7 @@ def build_dgm_container(
         else:
             safe_log(f"Docker image '{image_name}' already exists. Skipping build.")
             # Fetch the existing image
-            image = next((img for img in client.images.list() if image_name in img.tags), None)
+            image = client.images.get(image_name)
     except Exception as e:
         safe_log(f"Error while building the Docker image: {e}")
         return None
