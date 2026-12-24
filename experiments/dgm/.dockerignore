@@ -20,3 +20,6 @@ prompts/self_improvement_prompt.py
 prompts/diagnose_improvement_prompt.py
 utils/evo_utils.py
 utils/docker_utils.py
+results/
+SMOKE_RUN.md
+run_long.sh
