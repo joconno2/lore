@@ -150,6 +150,11 @@ Defaults kept as upstream: 80 generations, 2 children per generation with 2 work
 the prompts' wording and JSON fields, and the post-improvement diagnosis off by default
 (`--post_improve_diagnose` turns it on; `prompts/diagnose_improvement_prompt.py` is ported for it).
 
+### Changes made after the smoke run (2026-12-24, Jim: "keep pushing")
+
+- **Starting editor (`tools/edit.py`).** Upstream's starting editor shows whole files clipped at 10,000 characters and only overwrites whole files. In the smoke run one child lost 16 functions of `fight_heur.py` (13,764 characters), including `get_priorities`, and every game then crashed. In DGM the coding agent improves its own editor, and the paper's abstract lists better code editing tools among what it found; here the coding agent is fixed and cannot, so it starts with line-range viewing (`view_range`), exact string replacement (`str_replace`) and `insert`. Whole-file `edit` stays.
+- **Coding time cap.** 60 minutes instead of 30: the local model is shared with the OpenEvolve run, calls took about 50 s, and two of six smoke attempts hit the cap with no patch.
+
 ## Running on trx
 
 ```

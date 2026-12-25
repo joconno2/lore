@@ -280,7 +280,7 @@ def self_improve(
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     cmd = [
-        "timeout", "1800",  # 30min timeout
+        "timeout", "3600",  # NetHack port: 60 min (upstream 30); the local model is shared with the OpenEvolve run and calls take ~50 s
         "python", "/dgm/coding_agent.py",
         "--problem_statement", problem_statement,
         "--git_dir", AA_IN_CONTAINER,
